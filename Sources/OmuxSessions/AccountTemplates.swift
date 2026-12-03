@@ -9,6 +9,7 @@ public struct AccountTemplates: Sendable {
         self.api = SupabaseAuthAPI(project: project)
     }
 
+    @MainActor
     public func load<Value: Decodable>(_ type: Value.Type, token: String) async throws -> [Value] {
         let url = endpoint.appending(queryItems: [
             .init(name: "select", value: "name,layout"),
@@ -19,6 +20,7 @@ public struct AccountTemplates: Sendable {
         return try JSONDecoder().decode([Value].self, from: data)
     }
 
+    @MainActor
     public func save<Value: Encodable>(_ value: Value, token: String) async throws {
         let url = endpoint.appending(queryItems: [.init(name: "on_conflict", value: "owner_id,name")])
         _ = try await api.request(url, method: "POST", token: token,
