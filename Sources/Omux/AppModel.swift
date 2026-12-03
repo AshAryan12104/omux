@@ -97,6 +97,7 @@ final class AppModel {
     var error: String?
     var fileCreation: FileCreation?
     var gitDiff: GitDiffRequest?
+    var workspaceForPullRequest: Workspace?
     private var previousFocus: [FocusTarget] = []
     private var nextFocus: [FocusTarget] = []
     private(set) var terminalAlerts: [TerminalAlert] = []
@@ -306,16 +307,18 @@ final class AppModel {
     func lookUpPullRequest(in workspace: Workspace) {
         guard !workspace.loadingPullRequest else { return }
         workspace.loadingPullRequest = true
+        workspace.pullRequestError = nil
+        workspace.refresh()
         let branch = workspace.gitBranch
-        Task { [weak self, weak workspace] in
-            guard let self, let workspace else { return }
+        Task { [weak workspace] in
+            guard let workspace else { return }
             defer { workspace.loadingPullRequest = false }
             do {
                 let result = try await GitWorktree.pullRequest(in: workspace.folder)
                 guard workspace.gitBranch == branch else { return }
                 workspace.pullRequest = result
             } catch {
-                if workspace.gitBranch == branch { self.error = error.localizedDescription }
+                if workspace.gitBranch == branch { workspace.pullRequestError = error.localizedDescription }
             }
         }
     }

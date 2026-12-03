@@ -247,6 +247,7 @@ final class Workspace: Identifiable {
     var terminalScrollback: Int?
     var listeningPorts: [UInt16] = []
     var pullRequest: GitWorktree.PullRequest?
+    var pullRequestError: String?
     var loadingPullRequest = false
     @ObservationIgnored var paneFrames: [UUID: CGRect] = [:]
     @ObservationIgnored var paneAnchors: [UUID: PaneResize.Anchor] = [:]
@@ -289,7 +290,10 @@ final class Workspace: Identifiable {
 
     func refresh() {
         let branch = GitWorktree.branch(in: folder)
-        if branch != gitBranch { pullRequest = nil }
+        if branch != gitBranch {
+            pullRequest = nil
+            pullRequestError = nil
+        }
         gitBranch = branch
         reload(folder)
         for directory in expanded { reload(directory) }
