@@ -178,6 +178,9 @@ struct WorkspaceView: View {
         .sheet(item: $model.gitDiff) { request in
             GitDiffView(request: request)
         }
+        .sheet(item: $model.workspaceForPullRequest) { workspace in
+            PullRequestStatusView(workspace: workspace) { model.lookUpPullRequest(in: workspace) }
+        }
         .sheet(item: $model.remoteDraft) { draft in
             SSHRemoteEditor(draft: draft)
         }
@@ -489,7 +492,8 @@ struct WorkspaceView: View {
                                 .foregroundStyle(active ? .white.opacity(0.90) : Palette.muted)
                         }
                         if !compactSidebar, let pull = workspace.pullRequest {
-                            Label("PR #\(pull.number) · \(pull.state.lowercased())", systemImage: "arrow.triangle.pull")
+                            Label(["PR #\(pull.number)", pull.checkSummary ?? pull.reviewStatus].joined(separator: " · "),
+                                  systemImage: "arrow.triangle.pull")
                                 .font(.system(size: 10))
                                 .lineLimit(1)
                         }
@@ -551,10 +555,7 @@ struct WorkspaceView: View {
             Button("Edit Workspace Details…") { model.workspaceBeingEdited = workspace }
             Button("Build Status and Log…") { sidebarDetails = workspace }
             if workspace.gitBranch != nil {
-                Button(workspace.loadingPullRequest ? "Looking Up Pull Request…" : "Look Up Pull Request") {
-                    model.lookUpPullRequest(in: workspace)
-                }
-                .disabled(workspace.loadingPullRequest)
+                Button("Pull Request Status…") { model.workspaceForPullRequest = workspace }
                 if let pull = workspace.pullRequest {
                     Button("Open PR #\(pull.number)") { NSWorkspace.shared.open(pull.url) }
                 }

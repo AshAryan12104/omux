@@ -1,0 +1,77 @@
+import SwiftUI
+
+struct PullRequestStatusView: View {
+    let workspace: Workspace
+    let refresh: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Pull Request Status").font(.headline)
+                Spacer()
+                Button(action: refresh) {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .help("Refresh pull request status")
+                .accessibilityLabel("Refresh pull request status")
+                .disabled(workspace.loadingPullRequest)
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            if let branch = workspace.gitBranch {
+                Text(branch).font(.system(.subheadline, design: .monospaced)).foregroundStyle(.secondary)
+            }
+            if workspace.loadingPullRequest {
+                ProgressView("Checking GitHub…").controlSize(.small)
+            }
+            if let error = workspace.pullRequestError {
+                Text(error).foregroundStyle(.secondary)
+            }
+            if let pull = workspace.pullRequest {
+                Link("#\(pull.number) \(pull.title ?? "Pull Request")", destination: pull.url)
+                    .font(.headline)
+                Text(pull.reviewStatus)
+                let reviewers = (pull.reviewRequests ?? []).compactMap(\.label)
+                if !reviewers.isEmpty {
+                    Text("Review requested from \(reviewers.joined(separator: ", "))")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                Text("Checks").font(.subheadline.weight(.semibold))
+                if pull.checks.isEmpty {
+                    Text("GitHub has no checks for this pull request.").foregroundStyle(.secondary)
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(Array(pull.checks.enumerated()), id: \.offset) { _, check in
+                                checkRow(check)
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 250)
+                }
+            }
+        }
+        .padding(18)
+        .frame(width: 480, alignment: .leading)
+        .task(id: workspace.gitBranch) { refresh() }
+    }
+
+    private func checkRow(_ check: GitWorktree.PullRequest.Check) -> some View {
+        HStack {
+            if let url = check.url {
+                Link(check.label, destination: url)
+            } else {
+                Text(check.label)
+            }
+            Spacer(minLength: 8)
+            switch check.outcome {
+            case .failed: Label("Failed", systemImage: "xmark.circle").foregroundStyle(.red)
+            case .pending: Label("Pending", systemImage: "clock").foregroundStyle(.secondary)
+            case .passed: Label("Passed", systemImage: "checkmark.circle").foregroundStyle(.green)
+            case .neutral: Label("Skipped", systemImage: "minus.circle").foregroundStyle(.secondary)
+            }
+        }
+        .font(.subheadline)
+        .padding(.vertical, 3)
+    }
+}
