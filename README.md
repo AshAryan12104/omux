@@ -110,16 +110,23 @@ flowchart LR
     PR["Pull request or main update"] --> CI["Build and test"]
     CI --> Mac["Build and test macOS app"]
     CI --> APK["Build Android APK"]
+    Mac --> Simulator["Build iPhone companion for Simulator"]
+    APK --> Simulator
     Tag["Version tag v*"] --> Pack["Package Mac ZIP and Android APK"]
-    Pack --> Verify["Verify packages and compute SHA-256"]
+    Pack --> Verify["Verify packages, attest provenance, and compute SHA-256"]
     Verify --> Draft["Draft GitHub prerelease"]
     Draft --> Review["Maintainer reviews and publishes"]
 ```
 
 | Workflow | Trigger | Output |
 | --- | --- | --- |
-| [Build and test](.github/workflows/build.yml) | Pull requests, pushes to `main`, or manual run | macOS test results and Android debug build status |
-| [Package preview release](.github/workflows/release.yml) | A pushed `v*` tag | Apple Silicon ZIP, Android debug APK, and checksums on a draft prerelease |
+| [Build and test](.github/workflows/build.yml) | Pull requests, pushes to `main`, or manual run | macOS app and Swift tests, Android debug APK, and iPhone simulator build |
+| [Security regressions](.github/workflows/security-regressions.yml) | Pull requests, pushes to `main`, or manual run | Account-isolation SQL tests against disposable PostgreSQL |
+| [Dependency review](.github/workflows/dependency-review.yml) | Pull requests | Blocks new dependencies with moderate or higher known vulnerabilities |
+| [CodeQL](.github/workflows/codeql.yml) | Pushes to `main`, weekly, or manual run | Swift and Java/Kotlin code scanning |
+| [Package preview release](.github/workflows/release.yml) | A pushed `v*` tag | Apple Silicon ZIP, Android debug APK, with provenance attestations and checksums on a draft prerelease |
+
+Verify a downloaded package with `gh attestation verify <file> --repo bibek200620/omux`. The attestation records GitHub Actions build provenance. macOS notarization and Android release signing are separate checks.
 
 ## Community
 
