@@ -10,8 +10,26 @@ android {
         applicationId 'app.omux.android'
         minSdk 26
         targetSdk 36
-        versionCode 1
-        versionName '1.0'
+        versionCode providers.gradleProperty('omuxVersionCode').orElse('1').get().toInteger()
+        versionName providers.gradleProperty('omuxVersionName').orElse('0.1.0').get()
+    }
+
+    signingConfigs {
+        release {
+            def keystore = providers.environmentVariable('OMUX_ANDROID_KEYSTORE').orNull
+            if (keystore != null) {
+                storeFile file(keystore)
+                storePassword providers.environmentVariable('OMUX_ANDROID_STORE_PASSWORD').get()
+                keyAlias providers.environmentVariable('OMUX_ANDROID_KEY_ALIAS').get()
+                keyPassword providers.environmentVariable('OMUX_ANDROID_KEY_PASSWORD').get()
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig signingConfigs.release
+        }
     }
 
     compileOptions {
@@ -28,6 +46,8 @@ android {
 
 dependencies {
     implementation 'androidx.activity:activity:1.10.1'
+    implementation 'androidx.core:core:1.15.0'
     implementation 'org.bouncycastle:bctls-jdk18on:1.87'
     implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
+    testImplementation 'junit:junit:4.13.2'
 }

@@ -1,20 +1,23 @@
 import AppKit
+import Sparkle
 import SwiftUI
 
 @main
 struct OmuxApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @ViewState private var windows = WorkspaceWindows()
+    @ViewState private var updates = DesktopUpdates()
 
     var body: some Scene {
         WindowGroup("omux", id: "workspace", for: UUID.self) { $id in
             WorkspaceWindowContent(windows: windows, id: id, delegate: delegate)
+                .task { updates.start() }
         } defaultValue: {
             WorkspaceWindows.primaryID
         }
         .defaultSize(width: 1140, height: 720)
         .windowToolbarStyle(.unifiedCompact)
-        .commands { WorkspaceCommands(windows: windows) }
+        .commands { WorkspaceCommands(windows: windows, updates: updates) }
         Settings {
             TabView {
                 TerminalSettingsView().tabItem { Label("Terminal", systemImage: "terminal") }
@@ -56,6 +59,7 @@ private struct WorkspaceWindowContent: View {
 
 private struct WorkspaceCommands: Commands {
     let windows: WorkspaceWindows
+    let updates: DesktopUpdates
     @Environment(\.openWindow) private var openWindow
     private var model: AppModel { windows.active }
     @AppStorage(WorkspaceShortcuts.defaultsKey) private var storedShortcuts = ""
@@ -231,6 +235,7 @@ private struct WorkspaceCommands: Commands {
                 .keyboardShortcut(shortcut(.taskManager))
         }
         CommandGroup(after: .appInfo) {
+            Button("Check for Updates…", action: updates.check)
             Button("Account…") { model.showsAccount = true }
             Button("Mobile Access…") { model.showsMobileAccess = true }
         }
@@ -247,6 +252,30 @@ private struct WorkspaceCommands: Commands {
             return !current.zoomed && current.layout.panes.count > 1
         }
         return model.active.tree.panes.count > 1 && model.active.zoomedPaneID == nil
+    }
+}
+
+@MainActor
+private final class DesktopUpdates {
+    private lazy var controller: SPUStandardUpdaterController? = {
+        guard let value = Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String,
+              URL(string: value)?.scheme == "https",
+              let key = Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") as? String,
+              Data(base64Encoded: key)?.count == 32 else { return nil }
+        return SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+    }()
+
+    func start() { _ = controller }
+
+    func check() {
+        if let controller {
+            controller.checkForUpdates(nil)
+        } else {
+            let alert = NSAlert()
+            alert.messageText = "Updates are unavailable for this build."
+            alert.informativeText = "This build has no signed update feed configured."
+            alert.runModal()
+        }
     }
 }
 

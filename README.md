@@ -38,6 +38,8 @@ See the [macOS editor and Files panel](docs/user-guide.md#desktop-controls) in t
 
 The Mac preview uses ad-hoc signing and is not notarized. The APK uses a debug signature. [Release notes and checksums](https://github.com/bibek200620/omux/releases/tag/v0.1.0)
 
+Update-enabled builds offer **Omux → Check for Updates** on Mac and **Account → Check for updates** on Android. See which packages receive updates and how to publish them. [In-app updates](docs/app-updates.md)
+
 <details>
 <summary>Build the Mac app from source</summary>
 

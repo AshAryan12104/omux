@@ -32,20 +32,51 @@ destination="$output_directory/omux.app"
 staging="$(mktemp -d "$output_directory/.omux.XXXXXX")"
 trap 'rm -rf "$staging"' EXIT
 app="$staging/omux.app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Helpers"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Helpers" "$app/Contents/Frameworks"
 install -m 755 "$bin_dir/omux" "$app/Contents/MacOS/omux"
 install -m 755 "$bin_dir/omux-pty" "$app/Contents/Helpers/omux-pty"
 install -m 755 "$bin_dir/omuxctl" "$app/Contents/Helpers/omuxctl"
 install -m 644 scripts/Info.plist "$app/Contents/Info.plist"
+plist="$app/Contents/Info.plist"
+if [[ -n "${OMUX_VERSION:-}" ]]; then
+    [[ "$OMUX_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+    plutil -replace CFBundleShortVersionString -string "$OMUX_VERSION" "$plist"
+fi
+if [[ -n "${OMUX_BUILD_NUMBER:-}" ]]; then
+    [[ "$OMUX_BUILD_NUMBER" =~ ^[1-9][0-9]*$ ]]
+    plutil -replace CFBundleVersion -string "$OMUX_BUILD_NUMBER" "$plist"
+fi
 install -m 644 scripts/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 if [[ -d "$bin_dir/SwiftTerm_SwiftTerm.bundle" ]]; then
     cp -R "$bin_dir/SwiftTerm_SwiftTerm.bundle" "$app/Contents/Resources/"
 fi
 install -m 644 Sources/OmuxSessions/Resources/OmnixAccount.json "$app/Contents/Resources/OmnixAccount.json"
+install -m 644 LICENSE "$app/Contents/Resources/LICENSE"
+install -m 644 .build/checkouts/SwiftTerm/LICENSE "$app/Contents/Resources/SwiftTerm-LICENSE.txt"
+install -m 644 .build/checkouts/Sparkle/LICENSE "$app/Contents/Resources/Sparkle-LICENSE.txt"
+ditto "$bin_dir/Sparkle.framework" "$app/Contents/Frameworks/Sparkle.framework"
+if [[ -n "${OMUX_UPDATE_FEED_URL:-}" || -n "${OMUX_UPDATE_PUBLIC_KEY:-}" ]]; then
+    : "${OMUX_UPDATE_FEED_URL:?Set the HTTPS Sparkle feed URL}"
+    : "${OMUX_UPDATE_PUBLIC_KEY:?Set the Sparkle EdDSA public key}"
+    plutil -insert SUFeedURL -string "$OMUX_UPDATE_FEED_URL" "$plist"
+    plutil -insert SUPublicEDKey -string "$OMUX_UPDATE_PUBLIC_KEY" "$plist"
+    plutil -insert SUEnableAutomaticChecks -bool YES "$plist"
+    plutil -insert SUAllowsAutomaticUpdates -bool NO "$plist"
+fi
 signing_identity="${OMUX_CODESIGN_IDENTITY:--}"
-codesign --force --sign "$signing_identity" "$app/Contents/Helpers/omux-pty"
-codesign --force --sign "$signing_identity" "$app/Contents/Helpers/omuxctl"
-codesign --force --sign "$signing_identity" "$app"
+signing_args=(--force --sign "$signing_identity")
+if [[ "$configuration" == release && "$signing_identity" != - ]]; then
+    signing_args+=(--options runtime --timestamp)
+fi
+sparkle="$app/Contents/Frameworks/Sparkle.framework"
+sparkle_version="$sparkle/Versions/Current"
+for helper in "$sparkle_version"/XPCServices/*.xpc "$sparkle_version"/Updater.app "$sparkle_version"/Autoupdate; do
+    if [[ -e "$helper" ]]; then codesign "${signing_args[@]}" --preserve-metadata=entitlements "$helper"; fi
+done
+codesign "${signing_args[@]}" "$sparkle"
+codesign "${signing_args[@]}" "$app/Contents/Helpers/omux-pty"
+codesign "${signing_args[@]}" "$app/Contents/Helpers/omuxctl"
+codesign "${signing_args[@]}" "$app"
 if [[ -d "$destination" ]]; then
     mv "$destination" "$staging/previous.app"
 fi

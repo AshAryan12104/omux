@@ -39,6 +39,6 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - name: Build APK
+      - name: Test and build APK
         working-directory: Android
-        run: ./gradlew :app:assembleDebug
+        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug
