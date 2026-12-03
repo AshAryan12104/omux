@@ -38,6 +38,7 @@ struct CommandPaletteView: View {
             command("Open Folder…", shortcuts.label(for: .openFolder), icon: "folder", action: model.chooseFolder),
             command("Edit Workspace Details…", "⇧⌘R", icon: "pencil", action: model.editWorkspaceDetails),
             command("Git Changes…", nil, icon: "arrow.triangle.branch") { model.showGitDiff() },
+            command("Open Omnix Task…", nil, icon: "checklist") { model.showsOmnixTaskHandoff = true },
             command("Pull Request Status…", nil, icon: "arrow.triangle.pull") { model.workspaceForPullRequest = workspace },
             command("New Terminal Tab", shortcuts.label(for: .newTerminalTab), icon: "terminal") { model.addTab(.terminal, to: pane, workspace: workspace) },
             command("New Browser Tab", shortcuts.label(for: .newBrowserTab), icon: "globe") { model.addTab(.browser, to: pane, workspace: workspace) },

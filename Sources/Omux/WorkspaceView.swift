@@ -178,6 +178,8 @@ struct WorkspaceView: View {
         .sheet(item: $model.gitDiff) { request in
             GitDiffView(request: request)
         }
+        .sheet(isPresented: $model.showsOmnixTaskHandoff) {
+            OmnixTaskHandoffView(model: model, folder: model.active.folder)
         .sheet(item: $model.workspaceForPullRequest) { workspace in
             PullRequestStatusView(workspace: workspace) { model.lookUpPullRequest(in: workspace) }
         }

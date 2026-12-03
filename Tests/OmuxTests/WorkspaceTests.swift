@@ -441,6 +441,12 @@ private func waitForScreen(_ hub: SessionHub, _ id: UUID, containing marker: Str
 }
 
 @MainActor
+@Test func taskHandoffOnlyOpensCanonicalOmnixTaskLinks() {
+    let task = "https://www.omni-x.co.in/tasks?id=4cc67c23-57c5-4d19-a1ab-cb9a94c86f2f"
+    #expect(OmnixTaskLink(task)?.url.absoluteString == task)
+    #expect(OmnixTaskLink(task + "&redirect=https://example.com") == nil)
+    #expect(OmnixTaskLink(task.replacingOccurrences(of: "www.omni-x.co.in", with: "www.omni-x.co.in.example.com")) == nil)
+    #expect(OmnixTaskLink("https://www.omni-x.co.in/tasks?id=other") == nil)
 @Test func templateCommandsAcceptOnePrintableShellLine() {
     #expect(SavedWorkspace.cleanTemplateCommand("  npm run dev  ") == "npm run dev")
     #expect(SavedWorkspace.cleanTemplateCommand("  ") == "")
