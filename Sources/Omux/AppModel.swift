@@ -97,6 +97,7 @@ final class AppModel {
     var error: String?
     var fileCreation: FileCreation?
     var gitDiff: GitDiffRequest?
+    var showsOmnixTaskHandoff = false
     private var previousFocus: [FocusTarget] = []
     private var nextFocus: [FocusTarget] = []
     private(set) var terminalAlerts: [TerminalAlert] = []
@@ -297,6 +298,16 @@ final class AppModel {
 
     func editWorkspaceDetails() {
         workspaceBeingEdited = active
+    }
+
+    func openOmnixTask(_ task: OmnixTaskLink, in folder: URL) {
+        guard Self.directoryExists(folder) else {
+            error = "The project folder is unavailable."
+            return
+        }
+        addWorkspace(folder: folder, after: active.id)
+        active.note = task.url.absoluteString
+        openBrowserURL(task.url, inheritProfile: false)
     }
 
     func showGitDiff(for file: URL? = nil) {

@@ -178,6 +178,9 @@ struct WorkspaceView: View {
         .sheet(item: $model.gitDiff) { request in
             GitDiffView(request: request)
         }
+        .sheet(isPresented: $model.showsOmnixTaskHandoff) {
+            OmnixTaskHandoffView(model: model, folder: model.active.folder)
+        }
         .sheet(item: $model.remoteDraft) { draft in
             SSHRemoteEditor(draft: draft)
         }
