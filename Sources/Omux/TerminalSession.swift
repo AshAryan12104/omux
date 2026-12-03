@@ -1,0 +1,411 @@
+import AppKit
+import Darwin
+import Observation
+import OmuxSessions
+@preconcurrency import SwiftTerm
+
+final class ShellView: LocalProcessTerminalView {
+    var onOutput: ((ArraySlice<UInt8>) -> Void)?
+    var onFocus: (() -> Void)?
+    var onBell: (() -> Void)?
+    var onSubmit: (() -> Void)?
+    var acceptsLocalAttachments = true
+    var externalInput: ((ArraySlice<UInt8>) -> Void)?
+
+    private var canInsertAttachments: Bool {
+        acceptsLocalAttachments && (process.running || externalInput != nil)
+    }
+
+    override func send(source: TerminalView, data: ArraySlice<UInt8>) {
+        if let externalInput { externalInput(data) }
+        else {
+            if data.contains(13) || data.contains(3) { onSubmit?() }
+            super.send(source: source, data: data)
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if acceptsLocalAttachments {
+            registerForDraggedTypes(TerminalAttachments.dragTypes)
+        }
+    }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        attachmentDragOperation(sender)
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        attachmentDragOperation(sender)
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        guard attachmentDragOperation(sender) == .copy else { return false }
+        let pasteboard = sender.draggingPasteboard
+        if let promises = pasteboard.readObjects(forClasses: [NSFilePromiseReceiver.self]) as? [NSFilePromiseReceiver],
+           !promises.isEmpty {
+            onFocus?()
+            window?.makeFirstResponder(self)
+            return TerminalAttachments.receive(promises) { [weak self] file in
+                guard let self, self.window != nil else { return }
+                _ = self.insertAttachmentPaths([file])
+            }
+        }
+        guard let files = TerminalAttachments.files(from: pasteboard), insertAttachmentPaths(files) else { return false }
+        onFocus?()
+        window?.makeFirstResponder(self)
+        return true
+    }
+
+    override func paste(_ sender: Any) {
+        if canInsertAttachments,
+           let files = TerminalAttachments.files(from: .general), insertAttachmentPaths(files) { return }
+        super.paste(sender)
+    }
+
+    private func attachmentDragOperation(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        guard canInsertAttachments, sender.draggingSourceOperationMask.contains(.copy),
+              sender.draggingPasteboard.availableType(from: TerminalAttachments.dragTypes) != nil else { return [] }
+        return .copy
+    }
+
+    @discardableResult
+    func insertAttachmentPaths(_ files: [URL]) -> Bool {
+        guard canInsertAttachments,
+              let text = TerminalAttachments.pasteText(files, bracketed: getTerminal().bracketedPasteMode) else { return false }
+        send(data: Array(text.utf8)[...])
+        return true
+    }
+
+    override func bell(source: Terminal) {
+        super.bell(source: source)
+        onBell?()
+    }
+
+    override func dataReceived(slice: ArraySlice<UInt8>) {
+        super.dataReceived(slice: slice)
+        onOutput?(slice)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onFocus?()
+        super.mouseDown(with: event)
+    }
+}
+
+@Observable
+final class TerminalSession: Identifiable, @preconcurrency LocalProcessTerminalViewDelegate {
+    let id: UUID
+    let view: ShellView
+    let shell: String
+    let persistence: PersistentTerminal?
+    let connection: WorkspaceConnection?
+    private(set) var directory: URL
+    private(set) var title: String
+    private(set) var isRunning = false
+    private(set) var exitCode: Int32?
+    private(set) var activity: TerminalActivity?
+    private var attentionID: UUID?
+    private var codexAction: CodexActionKind?
+    private var codexProgramActivity: TerminalActivity?
+    private var codexProgramAction: CodexActionKind?
+    private var codexTitleRequiresAction = false
+    private let workspaceID: UUID
+    private let hub: SessionHub
+    private var closed = false
+    private var directoryRefreshScheduled = false
+    private var columns = 80
+    private var rows = 24
+    private var scrollback = TerminalPreferences.scrollback
+    private var selectedPalette: String?
+    private var terminalProfile = TerminalProfile()
+    @ObservationIgnored private(set) var promptRevision = 0
+
+    init(directory: URL, workspaceID: UUID, hub: SessionHub, saved: SavedTerminal? = nil,
+         keepAlive: Bool = false, helper: URL? = nil, connection: WorkspaceConnection? = nil) {
+        id = saved?.id ?? UUID()
+        persistence = keepAlive ? PersistentTerminal(id: id, helper: helper) : nil
+        self.directory = directory
+        self.workspaceID = workspaceID
+        self.hub = hub
+        self.connection = saved?.connection ?? connection
+        let configured = ProcessInfo.processInfo.environment["SHELL"] ?? ""
+        shell = FileManager.default.isExecutableFile(atPath: configured) ? configured : "/bin/zsh"
+        title = saved?.title ?? self.connection?.title ?? URL(fileURLWithPath: shell).lastPathComponent
+        view = ShellView(frame: NSRect(x: 0, y: 0, width: 680, height: 400))
+        view.acceptsLocalAttachments = self.connection?.sshEndpoint == nil
+        view.font = .monospacedSystemFont(ofSize: CGFloat(TerminalPreferences.fontSize), weight: .regular)
+        let defaults = UserDefaults.standard
+        applyAppearance(fontSize: defaults.object(forKey: TerminalPreferences.fontSizeKey) as? Int
+                        ?? TerminalPreferences.fontSize,
+                        scrollback: defaults.object(forKey: TerminalPreferences.scrollbackKey) as? Int
+                        ?? TerminalPreferences.scrollback)
+        applyPalette(defaults.string(forKey: TerminalPreferences.paletteKey) ?? "")
+        view.processDelegate = self
+        view.onSubmit = { [weak self] in
+            guard let self, self.activity == .blocked, self.codexAction == nil else { return }
+            self.reportActivity(.working)
+        }
+        view.onOutput = { [weak self] bytes in
+            guard let self else { return }
+            self.promptRevision &+= 1
+            self.scheduleDirectoryRefresh()
+            self.hub.output(Data(bytes), from: self.id)
+        }
+        let terminal = view.getTerminal()
+        terminal.registerOscHandler(code: 7501) { [weak self] bytes in
+            self?.receiveCodexStatus(bytes)
+        }
+        columns = terminal.cols
+        rows = terminal.rows
+        var environment = ProcessInfo.processInfo.environment
+        environment["TERM"] = "xterm-256color"
+        environment["COLORTERM"] = "truecolor"
+        environment["TERM_PROGRAM"] = "omux"
+        environment["OMUX_TERMINAL_ID"] = id.uuidString
+        environment["OMUX_WORKSPACE_ID"] = workspaceID.uuidString
+        let controlPath = Bundle.main.bundleURL.appending(path: "Contents/Helpers/omuxctl").path
+        if FileManager.default.isExecutableFile(atPath: controlPath) { environment["OMUX_CTL"] = controlPath }
+        // Finder-launched apps may have no user locale in their environment.
+        if environment["LANG"] == nil { environment["LANG"] = "en_US.UTF-8" }
+
+        let command = self.connection?.command ?? (self.connection == nil
+            ? WorkspaceConnection.Command(executable: shell, arguments: ["-l"]) : nil)
+        if let command {
+            let executable = persistence?.executable.path ?? command.executable
+            let arguments = persistence.map { ["launch", $0.directory.path, command.executable] + command.arguments }
+                ?? command.arguments
+            view.startProcess(executable: executable, args: arguments,
+                              environment: environment.map { "\($0.key)=\($0.value)" },
+                              currentDirectory: directory.path)
+        }
+        isRunning = view.process.running
+        if !isRunning { view.feed(text: "omux: \(self.connection?.unavailableMessage ?? "could not start \(shell)")\r\n") }
+        hub.register(info, screen: { [weak self] in self?.screen() ?? [] }, appearance: { [weak self] in
+            guard let self else { return nil }
+            return TerminalScreenColors.capture(self.view, profile: self.terminalProfile)
+        }, attach: self.connection?.sshEndpoint == nil ? { [weak self] file in
+            self?.view.insertAttachmentPaths([file]) == true
+        } : nil, write: { [weak self] bytes in
+            self?.send(bytes)
+        })
+    }
+
+    private var info: TerminalSessionInfo {
+        var session = TerminalSessionInfo(id: id, workspaceID: workspaceID, title: title, directory: directory.path,
+                                          columns: columns, rows: rows, isRunning: isRunning,
+                                          activity: activity, attentionID: attentionID)
+        session.codexAction = codexAction
+        return session
+    }
+
+    private func screen() -> [String] {
+        let terminal = view.getTerminal()
+        return (0..<terminal.rows).map { index in
+            terminal.getLine(row: index)?.translateToString(
+                trimRight: true, skipNullCellsFollowingWide: true,
+                characterProvider: { terminal.getCharacter(for: $0) }
+            ).replacingOccurrences(of: "\u{0}", with: " ") ?? ""
+        }
+    }
+
+    func showFind(query: String? = nil) {
+        if let query { view.findNext(query) }
+        let item = NSMenuItem()
+        item.tag = NSTextFinder.Action.showFindInterface.rawValue
+        view.performTextFinderAction(item)
+    }
+
+    func jumpToLastPrompt() -> Bool {
+        guard let row = promptLocations().rows.last else { return false }
+        revealPrompt(at: row)
+        return true
+    }
+
+    func promptLocations() -> (rows: [Int], total: Int) {
+        let terminal = view.getTerminal()
+        var low = 0
+        var high = scrollback + max(0, terminal.rows)
+        while low < high {
+            let mid = (low + high) / 2
+            if terminal.bufferLine(atRow: mid) != nil { low = mid + 1 }
+            else { high = mid }
+        }
+        let rows = (0..<low).filter {
+            terminal.semanticPromptMarks(at: $0).contains { $0.kind == .initial }
+        }
+        return (rows, low)
+    }
+
+    func revealPrompt(at row: Int) {
+        view.scrollTo(row: max(0, row - 1))
+    }
+
+    func applyAppearance(fontSize: Int, scrollback: Int) {
+        if TerminalPreferences.fontSizes.contains(fontSize) {
+            let font = terminalProfile.font(at: fontSize)
+            if view.font != font { view.font = font }
+        }
+        if TerminalPreferences.scrollbackOptions.contains(scrollback), self.scrollback != scrollback {
+            view.changeScrollback(scrollback)
+            self.scrollback = scrollback
+            promptRevision &+= 1
+        }
+    }
+
+    func applyPalette(_ saved: String) {
+        guard saved != selectedPalette else { return }
+        selectedPalette = saved
+        terminalProfile = TerminalProfile.stored(saved)
+        let font = terminalProfile.font(at: Int(view.font.pointSize.rounded()))
+        if view.font != font { view.font = font }
+        terminalProfile.applyColors(to: view)
+    }
+
+    func send(_ bytes: Data) {
+        guard isRunning, !closed else { return }
+        view.send(data: Array(bytes)[...])
+    }
+
+    func reportAgentEvent(_ event: AgentHookEvent) {
+        if event.provider == .codex && codexProgramActivity != nil { return }
+        reportActivity(event.kind.activity, newEvent: true)
+    }
+
+    private func receiveCodexStatus(_ bytes: ArraySlice<UInt8>) {
+        guard bytes.count <= 120, let payload = String(bytes: bytes, encoding: .utf8) else { return }
+        let fields = payload.split(separator: ":")
+        if fields == ["state=clear"], codexProgramActivity != nil {
+            codexProgramActivity = nil
+            codexProgramAction = nil
+            codexTitleRequiresAction = false
+            codexAction = nil
+            reportActivity(nil)
+            return
+        }
+        guard fields.count >= 2, fields[0].hasPrefix("state="), fields[1] == "app=codex",
+              let state = TerminalActivity(rawValue: String(fields[0].dropFirst(6))) else { return }
+        let action: CodexActionKind?
+        if state == .blocked {
+            guard fields.count == 3, fields[2].hasPrefix("kind="),
+                  let kind = CodexActionKind(rawValue: String(fields[2].dropFirst(5))) else { return }
+            action = kind
+        } else {
+            guard fields.count == 2 else { return }
+            action = nil
+        }
+        codexProgramActivity = state
+        codexProgramAction = action
+        updateCodexActivity()
+    }
+
+    private func updateCodexActivity() {
+        guard let codexProgramActivity else { return }
+        // Codex puts async questions in the title while a turn is still working.
+        let action = codexProgramAction ?? (codexTitleRequiresAction ? .question : nil)
+        let changedKind = codexAction != nil && action != nil && codexAction != action
+        codexAction = action
+        reportActivity(action == nil ? codexProgramActivity : .blocked, newEvent: changedKind)
+    }
+
+    func reportActivity(_ activity: TerminalActivity?, newEvent: Bool = false) {
+        if activity != self.activity || newEvent {
+            switch activity {
+            case .blocked, .done, .error: attentionID = UUID()
+            default: attentionID = nil
+            }
+        }
+        self.activity = activity
+        hub.update(info)
+    }
+
+    var processID: pid_t? {
+        guard isRunning else { return nil }
+        if let persistence { return persistence.shellPID }
+        return view.process.shellPid > 0 ? view.process.shellPid : nil
+    }
+
+    /// The shell's actual working directory is available even without OSC 7 shell hooks.
+    @discardableResult
+    func refreshDirectory() -> URL {
+        guard let pid = processID else { return directory }
+        var info = proc_vnodepathinfo()
+        let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return directory }
+        let url = withUnsafeBytes(of: &info.pvi_cdir.vip_path) { buffer -> URL? in
+            guard let terminator = buffer.firstIndex(of: 0), terminator > 0, let address = buffer.baseAddress else {
+                return nil
+            }
+            return URL(fileURLWithFileSystemRepresentation: address.assumingMemoryBound(to: CChar.self),
+                       isDirectory: true, relativeTo: nil)
+        }
+        if let url, url != directory {
+            directory = url
+            hub.update(self.info)
+        }
+        return directory
+    }
+
+    private func scheduleDirectoryRefresh() {
+        guard !directoryRefreshScheduled else { return }
+        directoryRefreshScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(150)) { [weak self] in
+            guard let self else { return }
+            self.directoryRefreshScheduled = false
+            self.refreshDirectory()
+        }
+    }
+
+    func close() {
+        guard !closed else { return }
+        persistence?.stop()
+        detach()
+    }
+
+    func detach() {
+        guard !closed else { return }
+        closed = true
+        isRunning = false
+        view.onBell = nil
+        view.terminate()
+        hub.unregister(id)
+    }
+
+    func sizeChanged(source: LocalProcessTerminalView, newCols: Int, newRows: Int) {
+        columns = newCols
+        rows = newRows
+        promptRevision &+= 1
+        hub.update(info)
+    }
+
+    func setTerminalTitle(source: LocalProcessTerminalView, title: String) {
+        let safeTitle = String(title.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }.prefix(120))
+        let actionTitle = safeTitle.hasPrefix("● ") ? String(safeTitle.dropFirst(2)) : safeTitle
+        let actionPrefixes = ["[ ! ] Action Required", "[ . ] Action Required", "[!] Action Required"]
+        codexTitleRequiresAction = actionPrefixes.contains { actionTitle == $0 || actionTitle.hasPrefix($0 + " |") }
+        if !safeTitle.isEmpty { self.title = safeTitle }
+        updateCodexActivity()
+        hub.update(info)
+    }
+
+    func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {
+        if connection?.sshEndpoint != nil { return }
+        guard let directory, let url = URL(string: directory), url.isFileURL,
+              url.host(percentEncoded: false).map({ $0.isEmpty || $0 == "localhost" || $0 == ProcessInfo.processInfo.hostName }) ?? true else { return }
+        self.directory = url.standardizedFileURL
+        hub.update(info)
+    }
+
+    func processTerminated(source: TerminalView, exitCode: Int32?) {
+        guard !closed else { return }
+        isRunning = false
+        activity = nil
+        codexAction = nil
+        codexProgramActivity = nil
+        codexProgramAction = nil
+        codexTitleRequiresAction = false
+        attentionID = nil
+        self.exitCode = exitCode
+        hub.update(info)
+    }
+}
