@@ -11,11 +11,25 @@ final class BrowserAccount {
         var busy: Bool { self != .signedOut && self != .signedIn && self != .signedInLocally }
     }
 
+    struct SessionAccess {
+        var read: (SupabaseProject, Bool) throws -> SupabaseAccountSession? = {
+            try AccountKeychain(project: $0).read(allowInteraction: $1)
+        }
+        var write: (SupabaseProject, SupabaseAccountSession, Bool) throws -> Void = {
+            try AccountKeychain(project: $0).write($1, allowInteraction: $2)
+        }
+        var refresh: (SupabaseProject, SupabaseAccountSession) async throws -> SupabaseAccountSession = {
+            try await SupabaseAuthAPI(project: $0).refresh($1)
+        }
+    }
+
     private(set) var phase = Phase.signedOut
     private(set) var project: SupabaseProject?
     private(set) var identity: SupabaseIdentity?
     private(set) var message: String?
     private(set) var canRetrySession = false
+    private(set) var needsKeychainAccess = false
+    private(set) var needsSessionSave = false
     private(set) var needsAuthorization = false
     private(set) var avatar: CGImage?
 
@@ -27,10 +41,12 @@ final class BrowserAccount {
     @ObservationIgnored private var avatarRequest: UUID?
     @ObservationIgnored var onSignOut: ((SupabaseProject, SupabaseAccountSession) async -> Void)?
     @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let sessionAccess: SessionAccess
     private static let projectKey = "SupabaseProject.v1"
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, sessionAccess: SessionAccess = .init()) {
         self.defaults = defaults
+        self.sessionAccess = sessionAccess
         if let data = defaults.data(forKey: Self.projectKey) {
             project = try? JSONDecoder().decode(SupabaseProject.self, from: data)
         }
@@ -45,23 +61,27 @@ final class BrowserAccount {
             defaults.set(try JSONEncoder().encode(updated), forKey: Self.projectKey)
             project = updated
             canRetrySession = false
+            needsKeychainAccess = false
             message = nil
         } catch {
             message = error.localizedDescription
         }
     }
 
-    func restore() async {
+    func restore(allowInteraction: Bool = false) async {
         guard phase == .signedOut, let project else { return }
+        // Once a quiet lookup finds a protected session, wait for the user to unlock it.
+        guard allowInteraction || !needsKeychainAccess else { return }
         phase = .checking
         message = nil
         canRetrySession = false
-        let keychain = AccountKeychain(project: project)
         do {
-            guard let stored = try keychain.read() else {
+            guard let stored = try sessionAccess.read(project, allowInteraction) else {
+                needsKeychainAccess = false
                 phase = .signedOut
                 return
             }
+            needsKeychainAccess = false
             session = stored
             identity = stored.identity
             phase = .signedIn
@@ -73,6 +93,10 @@ final class BrowserAccount {
                     message = "Account access is temporarily unavailable. Your sign-in is saved."
                 }
             }
+        } catch AccountKeychain.AccessError.authorizationRequired {
+            needsKeychainAccess = true
+            message = "Unlock your saved sign-in to reconnect your Omnix devices."
+            phase = .signedOut
         } catch {
             canRetrySession = true
             message = "Couldn’t verify your saved session. \(error.localizedDescription)"
@@ -83,24 +107,50 @@ final class BrowserAccount {
     func validSession() async throws -> SupabaseAccountSession {
         guard phase == .signedIn, let project, let session else { throw BrowserAuthError.http(401) }
         guard session.expiresAt.timeIntervalSinceNow <= 60 else { return session }
+        guard !needsAuthorization else { throw BrowserAuthError.sessionEnded }
+        if needsSessionSave {
+            // Supabase can recover the parent of the latest token. A second
+            // unsaved rotation would make the saved token too old to recover.
+            saveSession(session, project: project, allowInteraction: false)
+            if needsSessionSave {
+                if session.expiresAt > .now { return session }
+                throw BrowserAuthError.keychain
+            }
+        }
         if let refreshing { return try await refreshing.value }
-        let refresh = Task { try await SupabaseAuthAPI(project: project).refresh(session) }
+        let refresh = Task { try await sessionAccess.refresh(project, session) }
         refreshing = refresh
         defer { refreshing = nil }
         let updated: SupabaseAccountSession
         do {
             updated = try await refresh.value
-        } catch BrowserAuthError.http(let status) where [400, 401, 403].contains(status) {
+        } catch BrowserAuthError.sessionEnded {
+            guard phase == .signedIn else { throw CancellationError() }
             needsAuthorization = true
             message = "Verify your Omnix account again to restore access."
-            throw BrowserAuthError.http(status)
+            throw BrowserAuthError.sessionEnded
         }
         guard phase == .signedIn, self.session?.refreshToken == session.refreshToken else { throw CancellationError() }
-        try AccountKeychain(project: project).write(updated)
         self.session = updated
         needsAuthorization = false
-        message = nil
+        saveSession(updated, project: project, allowInteraction: false)
         return updated
+    }
+
+    func saveCurrentSession() {
+        guard phase == .signedIn, needsSessionSave, let project, let session else { return }
+        saveSession(session, project: project, allowInteraction: true)
+    }
+
+    private func saveSession(_ session: SupabaseAccountSession, project: SupabaseProject, allowInteraction: Bool) {
+        do {
+            try sessionAccess.write(project, session, allowInteraction)
+            needsSessionSave = false
+            message = nil
+        } catch {
+            needsSessionSave = true
+            message = "Couldn’t save your updated sign-in. You can keep using this session and save it again from Account."
+        }
     }
 
     func startSignIn() async {
@@ -187,11 +237,13 @@ final class BrowserAccount {
         phase = .confirming
         do {
             let session = try await SupabaseAuthAPI(project: project).exchange(code: code, verifier: attempt.verifier)
-            try AccountKeychain(project: project).write(session)
+            try sessionAccess.write(project, session, true)
             if identity?.id != session.identity.id { avatar = nil }
             self.session = session
             identity = session.identity
             needsAuthorization = false
+            needsKeychainAccess = false
+            needsSessionSave = false
             message = nil
             phase = .signedIn
             Task { await refreshAvatar() }
@@ -221,6 +273,7 @@ final class BrowserAccount {
         identity = nil
         avatar = nil
         needsAuthorization = false
+        needsSessionSave = false
         do {
             let api = SupabaseAuthAPI(project: project)
             let current = if let refreshing, let updated = try? await refreshing.value { updated }
@@ -228,6 +281,8 @@ final class BrowserAccount {
                 else { session }
             await onSignOut?(project, current)
             try await api.signOut(current)
+        } catch BrowserAuthError.sessionEnded {
+            // The remote session is already unavailable.
         } catch BrowserAuthError.http(let status) where [400, 401, 403, 404].contains(status) {
             // The remote session is already unavailable.
         } catch {

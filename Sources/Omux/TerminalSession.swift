@@ -11,12 +11,31 @@ final class ShellView: LocalProcessTerminalView {
     var onSubmit: (() -> Void)?
     var acceptsLocalAttachments = true
     var externalInput: ((ArraySlice<UInt8>) -> Void)?
+    var codexActive = false
+    var replay: TerminalReplay?
+    private var applyingReplay = false
+    private var pendingTerminalClick: NSEvent?
+    private var selectsLocalText = false
+
+    func handleShiftReturn(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.shift, .control, .option, .command])
+        let enhanced = getTerminal().keyboardEnhancementFlags
+        if codexActive, modifiers == .shift, [36, 76].contains(event.keyCode),
+           enhanced.intersection([.disambiguate, .reportAllKeys]).isEmpty {
+            // Codex binds Ctrl+J to a newline when enhanced Return is unavailable.
+            send(data: [10][...])
+            return true
+        }
+        return false
+    }
 
     private var canInsertAttachments: Bool {
         acceptsLocalAttachments && (process.running || externalInput != nil)
     }
 
     override func send(source: TerminalView, data: ArraySlice<UInt8>) {
+        // Replaying historical terminal queries must not send replies to the live session.
+        guard !applyingReplay else { return }
         if let externalInput { externalInput(data) }
         else {
             if data.contains(13) || data.contains(3) { onSubmit?() }
@@ -29,6 +48,10 @@ final class ShellView: LocalProcessTerminalView {
         if acceptsLocalAttachments {
             registerForDraggedTypes(TerminalAttachments.dragTypes)
         }
+    }
+
+    override func addCursorRect(_ rect: NSRect, cursor: NSCursor) {
+        super.addCursorRect(rect, cursor: cursor == .iBeam ? .arrow : cursor)
     }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
@@ -83,13 +106,83 @@ final class ShellView: LocalProcessTerminalView {
     }
 
     override func dataReceived(slice: ArraySlice<UInt8>) {
+        if let replay {
+            guard let restored = replay.append(slice) else { return }
+            applyingReplay = true
+            let terminal = getTerminal()
+            for part in restored.parts {
+                if let size = part.size {
+                    terminal.resize(cols: size.columns, rows: size.rows)
+                }
+                if !part.bytes.isEmpty { super.dataReceived(slice: part.bytes) }
+            }
+            applyingReplay = false
+            self.replay = nil
+            super.setFrameSize(frame.size)
+            if !restored.live.isEmpty { dataReceived(slice: restored.live) }
+            onOutput?([])
+            return
+        }
         super.dataReceived(slice: slice)
         onOutput?(slice)
     }
 
     override func mouseDown(with event: NSEvent) {
         onFocus?()
-        super.mouseDown(with: event)
+        pendingTerminalClick = nil
+        selectsLocalText = false
+        guard allowMouseReporting, getTerminal().mouseMode != .off,
+              !event.modifierFlags.contains(.option) else {
+            super.mouseDown(with: event)
+            return
+        }
+        // Terminal applications can copy on mouse release. Keep selection
+        // gestures local even when the application cannot be identified.
+        if event.clickCount == 1, !event.modifierFlags.contains(.shift) {
+            pendingTerminalClick = event
+        } else {
+            selectsLocalText = true
+            withLocalSelection { super.mouseDown(with: event) }
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        if let down = pendingTerminalClick {
+            pendingTerminalClick = nil
+            selectsLocalText = true
+            withLocalSelection {
+                super.mouseDown(with: down)
+                super.mouseDragged(with: down)
+            }
+        }
+        if selectsLocalText {
+            withLocalSelection { super.mouseDragged(with: event) }
+        } else {
+            super.mouseDragged(with: event)
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if let down = pendingTerminalClick {
+            pendingTerminalClick = nil
+            super.mouseDown(with: down)
+        }
+        if selectsLocalText {
+            withLocalSelection { super.mouseUp(with: event) }
+        } else {
+            super.mouseUp(with: event)
+        }
+    }
+
+    private func withLocalSelection(_ handleEvent: () -> Void) {
+        let reporting = allowMouseReporting
+        allowMouseReporting = false
+        defer { allowMouseReporting = reporting }
+        handleEvent()
+    }
+
+    override func linefeed(source: Terminal) {
+        if !(selectsLocalText && selection.active) { super.linefeed(source: source) }
     }
 }
 
@@ -173,7 +266,10 @@ final class TerminalSession: Identifiable, @preconcurrency LocalProcessTerminalV
             ? WorkspaceConnection.Command(executable: shell, arguments: ["-l"]) : nil)
         if let command {
             let executable = persistence?.executable.path ?? command.executable
-            let arguments = persistence.map { ["launch", $0.directory.path, command.executable] + command.arguments }
+            if persistence != nil {
+                view.replay = TerminalReplay(columns: saved?.columns, rows: saved?.rows)
+            }
+            let arguments = persistence.map { ["launch-replay", $0.directory.path, command.executable] + command.arguments }
                 ?? command.arguments
             view.startProcess(executable: executable, args: arguments,
                               environment: environment.map { "\($0.key)=\($0.value)" },
@@ -276,6 +372,7 @@ final class TerminalSession: Identifiable, @preconcurrency LocalProcessTerminalV
         guard bytes.count <= 120, let payload = String(bytes: bytes, encoding: .utf8) else { return }
         let fields = payload.split(separator: ":")
         if fields == ["state=clear"], codexProgramActivity != nil {
+            view.codexActive = false
             codexProgramActivity = nil
             codexProgramAction = nil
             codexTitleRequiresAction = false
@@ -295,6 +392,7 @@ final class TerminalSession: Identifiable, @preconcurrency LocalProcessTerminalV
             action = nil
         }
         codexProgramActivity = state
+        view.codexActive = true
         codexProgramAction = action
         updateCodexActivity()
     }
@@ -366,6 +464,8 @@ final class TerminalSession: Identifiable, @preconcurrency LocalProcessTerminalV
         guard !closed else { return }
         closed = true
         isRunning = false
+        view.replay = nil
+        view.codexActive = false
         view.onBell = nil
         view.terminate()
         hub.unregister(id)

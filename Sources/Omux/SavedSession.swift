@@ -24,6 +24,8 @@ struct SavedTerminal: Codable {
     let directory: URL
     let title: String
     let connection: WorkspaceConnection?
+    var columns: Int? = nil
+    var rows: Int? = nil
     var closedAt: Date? = nil
 
     init(_ terminal: TerminalSession) {
@@ -31,6 +33,8 @@ struct SavedTerminal: Codable {
         directory = terminal.refreshDirectory()
         title = terminal.title
         connection = terminal.connection
+        columns = terminal.view.getTerminal().cols
+        rows = terminal.view.getTerminal().rows
     }
 
     init(directory: URL, connection: WorkspaceConnection) {
@@ -48,8 +52,8 @@ struct SavedWorkspace: Codable {
     let note: String
     let group: String?
     let connection: WorkspaceConnection?
-    let tree: SavedPaneTree
-    let focusedPaneIndex: Int
+    var tree: SavedPaneTree
+    var focusedPaneIndex: Int
     let terminalFontSize: Int?
     let terminalScrollback: Int?
     var mirrorsTmux: Bool? = nil

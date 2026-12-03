@@ -13,6 +13,8 @@ open dist/omux.app
 
 The first build fetches SwiftTerm through Swift Package Manager. Pass `release` to create an optimized local build. With Xcode selected, run `swift test --build-system native` for the desktop and session tests.
 
+Set `OMUX_BUILD_OUTPUT` to stage a build alongside a running copy. For builds distributed outside the Mac App Store, set `OMUX_CODESIGN_IDENTITY` to your Developer ID Application identity and use the same signing team across releases so macOS can recognize the app across updates.
+
 ## Desktop controls
 
 | Action | Shortcut |
@@ -55,6 +57,8 @@ On quit, omux saves the workspace layout and detaches from running shells. Reope
 Open the Files panel on the right to browse the active workspace folder. Its menu creates files or folders, toggles hidden items, and reveals the workspace in Finder. Right-click a directory to create items inside it. Click a UTF-8 text file to edit it in omux. Other files can open in their macOS default apps. Use **Refresh Files** to pick up changes made in a shell or another app. In **Git Changes**, right-click a diff line to add a comment and use **Review History** to see saved notes from previous revisions. **GitHub Review** lets you edit those notes and publish them as a review-level comment through your signed-in GitHub CLI.
 
 Drag an image from Finder onto a local terminal running Codex, or paste a copied screenshot with **⌘V**. Omux sends the image as a terminal paste so the composer can attach it to the draft.
+
+Drag across terminal text to select it, then press **⌘C** to copy. Hold **Option** while dragging to send the drag to a terminal program that uses mouse input.
 
 The in-app browser uses WebKit, searches Google, and accepts local URLs such as `localhost:3000`. Use **Open in Google Chrome** to test the page in installed Chrome. The browser menu also offers **Inspect Page** and importing Netscape-format cookies for the current site into the active profile.
 
