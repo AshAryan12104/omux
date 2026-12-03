@@ -66,3 +66,24 @@ import Testing
     #expect(try Data(contentsOf: file) == installed)
     #expect((try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? NSNumber)?.intValue == 0o600)
 }
+
+@Test func pullRequestStatusDecodesCheckRunsAndCommitStatuses() throws {
+    let json = """
+    {"number":4,"state":"OPEN","url":"https://github.com/example/project/pull/4",
+     "title":"Example change","reviewDecision":"CHANGES_REQUESTED",
+     "reviewRequests":[{"login":"reviewer"},{"name":"Core team","slug":"core"}],
+     "statusCheckRollup":[
+       {"name":"Unit tests","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://github.com/example/project/actions/runs/42"},
+       {"name":"Optional checks","status":"COMPLETED","conclusion":"SKIPPED"},
+       {"context":"Build","state":"PENDING","targetUrl":"http://example.invalid/build"},
+       {"context":"Lint","state":"SUCCESS"}
+     ]}
+    """
+    let pull = try JSONDecoder().decode(GitWorktree.PullRequest.self, from: Data(json.utf8))
+    #expect(pull.reviewStatus == "Changes requested")
+    #expect(pull.reviewRequests?.compactMap(\.label) == ["reviewer", "core"])
+    #expect(pull.checks.map(\.outcome) == [.failed, .neutral, .pending, .passed])
+    #expect(pull.checkSummary == "1 failed")
+    #expect(pull.checks[0].url?.lastPathComponent == "42")
+    #expect(pull.checks[2].url == nil)
+}

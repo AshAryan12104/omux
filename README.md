@@ -107,6 +107,12 @@ Set up and authorize Tailscale once on both devices. omux detects the Mac’s Ta
 
 Open **Mobile Access** on the Mac and scan the QR code under **Add Another Device**, or paste its pairing link in the phone app. Choose **Local network** or **Tailscale** under **Networks** based on how the guest phone can reach this Mac. Keep the QR code private. Turning off Mobile Access or quitting omux revokes the sharing session.
 
+### Phone previews
+
+With Mobile Access on, start an HTTP dev server on your Mac. In the workspace’s listening ports menu, choose **Share port with paired phones**. On Android, open **Omnix Control → Phone previews** and choose the port to open it in your phone’s browser. The server can bind to Mac loopback. The connection uses your existing Omux pairing and works wherever that pairing is reachable.
+
+Shared ports expire after 30 minutes. You can also stop sharing a port from the Mac’s ports menu. In Omnix Control, use **Phone previews → Stop preview** to close the phone’s local connection. Sites that use absolute URLs should use relative URLs for resources that need to stay in the preview.
+
 ### Mobile builds
 
 - **Android**. Install `dist/omux-android.apk` on Android 8.0 or later. Build from source with `cd Android && ./gradlew :app:assembleDebug` using JDK 17 or later and Android SDK 36.

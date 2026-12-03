@@ -15,6 +15,9 @@ public final class RemoteSessionHost {
     @ObservationIgnored private var key: Data?
     @ObservationIgnored private var peers: [UUID: RemotePeer] = [:]
     @ObservationIgnored private var connected: Set<UUID> = []
+    public private(set) var previewPorts: Set<UInt16> = []
+    @ObservationIgnored private var previewExpiry: [UInt16: Task<Void, Never>] = [:]
+    @ObservationIgnored private var previewConnections: [UUID: UInt16] = [:]
     @ObservationIgnored private var uploads: [UUID: RemoteAttachment] = [:]
 
     public init(hub: SessionHub) {
@@ -68,6 +71,10 @@ public final class RemoteSessionHost {
         let active = Array(peers.values)
         peers.removeAll()
         connected.removeAll()
+        previewPorts.removeAll()
+        for expiry in previewExpiry.values { expiry.cancel() }
+        previewExpiry.removeAll()
+        previewConnections.removeAll()
         for upload in uploads.values { upload.discard() }
         uploads.removeAll()
         for peer in active { peer.close() }
@@ -82,8 +89,25 @@ public final class RemoteSessionHost {
         return try? SessionPairing(host: host, port: port, key: key)
     }
 
+    public func sharePreview(_ port: UInt16) {
+        guard self.port != nil, port > 0, port != self.port, previewPorts.count < 8 else { return }
+        previewPorts.insert(port)
+        previewExpiry[port]?.cancel()
+        previewExpiry[port] = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1800))
+            if !Task.isCancelled { self?.stopPreview(port) }
+        }
+    }
+
+    public func stopPreview(_ port: UInt16) {
+        previewPorts.remove(port)
+        previewExpiry.removeValue(forKey: port)?.cancel()
+        let active = previewConnections.filter { $0.value == port }.keys
+        for id in active { peers[id]?.close() }
+    }
+
     private func accept(_ connection: NWConnection) {
-        guard peers.count < 8 else { connection.cancel(); return }
+        guard peers.count < 20 else { connection.cancel(); return }
         let id = UUID()
         let peer = RemotePeer(connection)
         peers[id] = peer
@@ -96,6 +120,7 @@ public final class RemoteSessionHost {
             guard let self else { return }
             self.peers.removeValue(forKey: id)
             self.uploads.removeValue(forKey: id)?.discard()
+            self.previewConnections.removeValue(forKey: id)
             self.connected.remove(id)
             self.clientCount = self.connected.count
         }
@@ -103,7 +128,13 @@ public final class RemoteSessionHost {
             guard let self, let peer else { return }
             do {
                 let request = try JSONDecoder().decode(RemoteRequest.self, from: frame)
-                try peer.send(self.reply(to: request, peerID: id))
+                if request.operation == .previewOpen, let port = request.previewPort,
+                   self.previewPorts.contains(port), self.previewConnections.count < 12 {
+                    self.previewConnections[id] = port
+                    peer.openPreview(port, acknowledgement: RemoteReply(id: request.id))
+                } else {
+                    try peer.send(self.reply(to: request, peerID: id))
+                }
             } catch {
                 peer.close(RemoteSessionError.invalidMessage)
             }
@@ -116,6 +147,11 @@ public final class RemoteSessionHost {
         switch request.operation {
         case .list:
             reply.sessions = hub.sessions
+            reply.previewPorts = previewPorts.sorted()
+        case .previewList:
+            reply.previewPorts = previewPorts.sorted()
+        case .previewOpen:
+            reply.error = "This preview is no longer shared or has too many connections."
         case .screen:
             if let id = request.sessionID, let screen = hub.snapshot(for: id, includeAppearance: request.includeAppearance == true) {
                 reply.screen = screen
