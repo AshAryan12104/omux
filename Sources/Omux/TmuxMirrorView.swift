@@ -11,7 +11,10 @@ struct TmuxMirrorView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Picker("tmux Window", selection: Binding(get: { mirror.current?.id ?? "" }, set: mirror.selectWindow)) {
+                Picker("tmux Window", selection: Binding(
+                    get: { mirror.current?.id ?? "" },
+                    set: { id in mirror.selectWindow(id) }
+                )) {
                     if mirror.windows.isEmpty { Text("tmux").tag("") }
                     ForEach(mirror.windows) { window in Text(window.name).tag(window.id) }
                 }
