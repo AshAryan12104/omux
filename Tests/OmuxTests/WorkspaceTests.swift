@@ -439,3 +439,12 @@ private func waitForScreen(_ hub: SessionHub, _ id: UUID, containing marker: Str
     try secondHub.send(Data("confirmed\r".utf8), to: reopened.id)
     #expect(await waitForScreen(secondHub, reopened.id, containing: "OMUX_AFTER_REOPEN=confirmed"))
 }
+
+@MainActor
+@Test func templateCommandsAcceptOnePrintableShellLine() {
+    #expect(SavedWorkspace.cleanTemplateCommand("  npm run dev  ") == "npm run dev")
+    #expect(SavedWorkspace.cleanTemplateCommand("  ") == "")
+    #expect(SavedWorkspace.cleanTemplateCommand("npm test\nexit") == nil)
+    #expect(SavedWorkspace.cleanTemplateCommand("npm test\u{1b}") == nil)
+    #expect(SavedWorkspace.cleanTemplateCommand(String(repeating: "a", count: 4097)) == nil)
+}
