@@ -180,6 +180,8 @@ struct WorkspaceView: View {
         }
         .sheet(isPresented: $model.showsOmnixTaskHandoff) {
             OmnixTaskHandoffView(model: model, folder: model.active.folder)
+        .sheet(item: $model.workspaceForPullRequest) { workspace in
+            PullRequestStatusView(workspace: workspace) { model.lookUpPullRequest(in: workspace) }
         }
         .sheet(item: $model.remoteDraft) { draft in
             SSHRemoteEditor(draft: draft)
@@ -492,7 +494,8 @@ struct WorkspaceView: View {
                                 .foregroundStyle(active ? .white.opacity(0.90) : Palette.muted)
                         }
                         if !compactSidebar, let pull = workspace.pullRequest {
-                            Label("PR #\(pull.number) · \(pull.state.lowercased())", systemImage: "arrow.triangle.pull")
+                            Label(["PR #\(pull.number)", pull.checkSummary ?? pull.reviewStatus].joined(separator: " · "),
+                                  systemImage: "arrow.triangle.pull")
                                 .font(.system(size: 10))
                                 .lineLimit(1)
                         }
@@ -554,10 +557,7 @@ struct WorkspaceView: View {
             Button("Edit Workspace Details…") { model.workspaceBeingEdited = workspace }
             Button("Build Status and Log…") { sidebarDetails = workspace }
             if workspace.gitBranch != nil {
-                Button(workspace.loadingPullRequest ? "Looking Up Pull Request…" : "Look Up Pull Request") {
-                    model.lookUpPullRequest(in: workspace)
-                }
-                .disabled(workspace.loadingPullRequest)
+                Button("Pull Request Status…") { model.workspaceForPullRequest = workspace }
                 if let pull = workspace.pullRequest {
                     Button("Open PR #\(pull.number)") { NSWorkspace.shared.open(pull.url) }
                 }
@@ -615,13 +615,21 @@ struct WorkspaceView: View {
                 .buttonStyle(.borderless)
                 .help("Forward a port from this SSH host")
             }
-            if !workspace.listeningPorts.isEmpty {
+            if !workspace.listeningPorts.isEmpty || !model.mobileAccess.previewPorts.isEmpty {
                 Menu {
+                    ForEach(model.mobileAccess.previewPorts.sorted(), id: \.self) { port in
+                        Button("Stop sharing port \(port)") { model.mobileAccess.stopPreview(port) }
+                    }
                     ForEach(workspace.listeningPorts, id: \.self) { port in
-                        Button("localhost:\(port)") { model.openLocalPort(port, in: workspace) }
+                        Button("Open localhost:\(port)") { model.openLocalPort(port, in: workspace) }
+                        if !model.mobileAccess.previewPorts.contains(port) {
+                            Button("Share port \(port) with paired phones") { model.mobileAccess.sharePreview(port) }
+                                .disabled(model.mobileAccess.port == nil)
+                        }
                     }
                 } label: {
-                    Label("\(workspace.listeningPorts.count) listening", systemImage: "network")
+                    Label(model.mobileAccess.previewPorts.isEmpty ? "\(workspace.listeningPorts.count) listening"
+                          : "\(model.mobileAccess.previewPorts.count) shared", systemImage: "network")
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()

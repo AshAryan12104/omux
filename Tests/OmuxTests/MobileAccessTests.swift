@@ -200,3 +200,28 @@ private func screenContains(_ text: String, client: RemoteTerminalClient, sessio
     #expect(hub.sessions.first?.activity == .working)
     #expect(hub.sessions.first?.attentionID == nil)
 }
+
+@MainActor
+@Test func phonePreviewListsOnlySharedPortsAndRejectsRevokedPorts() async throws {
+    let host = RemoteSessionHost(hub: SessionHub())
+    let client = RemoteTerminalClient()
+    defer { client.disconnect(); host.stop() }
+    host.start()
+    for _ in 0..<60 where host.starting { try await Task.sleep(for: .milliseconds(30)) }
+
+    let pairing = try #require(host.pairing(for: "127.0.0.1"))
+    try await client.connect(to: pairing)
+    #expect(try await client.request(.previewList).previewPorts == [])
+    await #expect(throws: RemoteSessionError.self) {
+        try await client.request(.previewOpen, previewPort: 3_000)
+    }
+
+    host.sharePreview(3_000)
+    host.sharePreview(pairing.port)
+    #expect(try await client.request(.previewList).previewPorts == [3_000])
+    host.stopPreview(3_000)
+    #expect(try await client.request(.previewList).previewPorts == [])
+    await #expect(throws: RemoteSessionError.self) {
+        try await client.request(.previewOpen, previewPort: 3_000)
+    }
+}
