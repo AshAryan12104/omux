@@ -97,6 +97,8 @@ final class AppModel {
     var error: String?
     var fileCreation: FileCreation?
     var gitDiff: GitDiffRequest?
+    var showsOmnixTaskHandoff = false
+    var workspaceForPullRequest: Workspace?
     private var previousFocus: [FocusTarget] = []
     private var nextFocus: [FocusTarget] = []
     private(set) var terminalAlerts: [TerminalAlert] = []
@@ -258,12 +260,23 @@ final class AppModel {
         select(workspace)
     }
 
-    func saveWorkspaceTemplate(named name: String) -> Bool {
+    func saveWorkspaceTemplate(named name: String, command: String = "") -> Bool {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, workspaceTemplates[name] == nil else { return false }
-        services.workspaceTemplates[name] = SavedWorkspace(active, retainShells: false)
+        guard !name.isEmpty, workspaceTemplates[name] == nil,
+              let command = SavedWorkspace.cleanTemplateCommand(command) else { return false }
+        var template = SavedWorkspace(active, retainShells: false)
+        template.templateCommand = command.isEmpty ? nil : command
+        services.workspaceTemplates[name] = template
         services.saveTemplates()
         return true
+    }
+
+    func updateWorkspaceTemplateCommand(named name: String, command: String) {
+        guard let command = SavedWorkspace.cleanTemplateCommand(command),
+              var template = workspaceTemplates[name] else { return }
+        template.templateCommand = command.isEmpty ? nil : command
+        services.workspaceTemplates[name] = template
+        services.saveTemplates()
     }
 
     func removeWorkspaceTemplate(named name: String) {
@@ -299,6 +312,16 @@ final class AppModel {
         workspaceBeingEdited = active
     }
 
+    func openOmnixTask(_ task: OmnixTaskLink, in folder: URL) {
+        guard Self.directoryExists(folder) else {
+            error = "The project folder is unavailable."
+            return
+        }
+        addWorkspace(folder: folder, after: active.id)
+        active.note = task.url.absoluteString
+        openBrowserURL(task.url, inheritProfile: false)
+    }
+
     func showGitDiff(for file: URL? = nil) {
         gitDiff = GitDiffRequest(folder: active.folder, file: file)
     }
@@ -306,16 +329,18 @@ final class AppModel {
     func lookUpPullRequest(in workspace: Workspace) {
         guard !workspace.loadingPullRequest else { return }
         workspace.loadingPullRequest = true
+        workspace.pullRequestError = nil
+        workspace.refresh()
         let branch = workspace.gitBranch
-        Task { [weak self, weak workspace] in
-            guard let self, let workspace else { return }
+        Task { [weak workspace] in
+            guard let workspace else { return }
             defer { workspace.loadingPullRequest = false }
             do {
                 let result = try await GitWorktree.pullRequest(in: workspace.folder)
                 guard workspace.gitBranch == branch else { return }
                 workspace.pullRequest = result
             } catch {
-                if workspace.gitBranch == branch { self.error = error.localizedDescription }
+                if workspace.gitBranch == branch { workspace.pullRequestError = error.localizedDescription }
             }
         }
     }

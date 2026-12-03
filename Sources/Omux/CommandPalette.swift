@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct CommandPaletteView: View {
@@ -37,6 +38,8 @@ struct CommandPaletteView: View {
             command("Open Folder…", shortcuts.label(for: .openFolder), icon: "folder", action: model.chooseFolder),
             command("Edit Workspace Details…", "⇧⌘R", icon: "pencil", action: model.editWorkspaceDetails),
             command("Git Changes…", nil, icon: "arrow.triangle.branch") { model.showGitDiff() },
+            command("Open Omnix Task…", nil, icon: "checklist") { model.showsOmnixTaskHandoff = true },
+            command("Pull Request Status…", nil, icon: "arrow.triangle.pull") { model.workspaceForPullRequest = workspace },
             command("New Terminal Tab", shortcuts.label(for: .newTerminalTab), icon: "terminal") { model.addTab(.terminal, to: pane, workspace: workspace) },
             command("New Browser Tab", shortcuts.label(for: .newBrowserTab), icon: "globe") { model.addTab(.browser, to: pane, workspace: workspace) },
             command("New Private Browser Tab", nil, icon: "lock") { model.addTab(.privateBrowser, to: pane, workspace: workspace) },
@@ -295,10 +298,15 @@ struct WorkspaceTemplatesView: View {
     let model: AppModel
     @Environment(\.dismiss) private var dismiss
     @ViewState private var name = ""
+    @ViewState private var command = ""
+    @ViewState private var editingTemplate: String?
+    @ViewState private var editedCommand = ""
+    @ViewState private var copiedTemplate: String?
 
     private var canSave: Bool {
         let cleaned = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return !cleaned.isEmpty && model.workspaceTemplates[cleaned] == nil
+        return !cleaned.isEmpty && model.workspaceTemplates[cleaned] == nil &&
+            SavedWorkspace.cleanTemplateCommand(command) != nil
     }
 
     var body: some View {
@@ -309,14 +317,36 @@ struct WorkspaceTemplatesView: View {
                     .onSubmit(save)
                 Button("Save Current Layout", action: save).disabled(!canSave)
             }
+            TextField("Optional terminal command", text: $command)
+                .font(.system(.body, design: .monospaced))
+            if SavedWorkspace.cleanTemplateCommand(command) == nil {
+                Text("Enter a single-line command up to 4 KB.").foregroundStyle(.secondary)
+            }
             if !model.workspaceTemplates.isEmpty {
                 Divider()
                 ScrollView {
                     VStack(spacing: 6) {
                         ForEach(model.workspaceTemplates.keys.sorted(), id: \.self) { template in
                             HStack {
-                                Text(template).lineLimit(1)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(template).lineLimit(1)
+                                    if let command = model.workspaceTemplates[template]?.templateCommand {
+                                        Text(command).font(.system(.caption, design: .monospaced))
+                                            .foregroundStyle(.secondary).lineLimit(1)
+                                    }
+                                }
                                 Spacer()
+                                if let command = model.workspaceTemplates[template]?.templateCommand {
+                                    Button(copiedTemplate == template ? "Copied" : "Copy Command") {
+                                        let clipboard = NSPasteboard.general
+                                        clipboard.clearContents()
+                                        if clipboard.setString(command, forType: .string) { copiedTemplate = template }
+                                    }
+                                }
+                                Button("Edit Command") {
+                                    editedCommand = model.workspaceTemplates[template]?.templateCommand ?? ""
+                                    editingTemplate = template
+                                }
                                 Button("Open") {
                                     model.openWorkspaceTemplate(named: template)
                                     dismiss()
@@ -336,11 +366,27 @@ struct WorkspaceTemplatesView: View {
             }
         }
         .padding(16)
-        .frame(width: 430)
+        .frame(width: 540)
+        .alert("Template Command", isPresented: Binding(get: { editingTemplate != nil }, set: {
+            if !$0 { editingTemplate = nil }
+        })) {
+            TextField("Command", text: $editedCommand)
+            Button("Save") {
+                if let template = editingTemplate {
+                    model.updateWorkspaceTemplateCommand(named: template, command: editedCommand)
+                    copiedTemplate = nil
+                }
+            }
+            .disabled(SavedWorkspace.cleanTemplateCommand(editedCommand) == nil)
+            Button("Cancel", role: .cancel) {}
+        }
     }
 
     private func save() {
-        if model.saveWorkspaceTemplate(named: name) { name = "" }
+        if model.saveWorkspaceTemplate(named: name, command: command) {
+            name = ""
+            command = ""
+        }
     }
 }
 

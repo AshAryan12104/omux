@@ -88,12 +88,13 @@ public final class RemoteTerminalClient {
 
     func request(_ operation: RemoteRequest.Operation, sessionID: UUID? = nil, bytes: Data? = nil,
                  attentionID: UUID? = nil, replyID: UUID? = nil,
-                 includeAppearance: Bool? = nil, attachmentName: String? = nil) async throws -> RemoteReply {
+                 includeAppearance: Bool? = nil, attachmentName: String? = nil,
+                 previewPort: UInt16? = nil) async throws -> RemoteReply {
         guard connected, let peer, pending.count < 8 else { throw RemoteSessionError.disconnected }
         let id = UUID()
         let request = RemoteRequest(id: id, operation: operation, sessionID: sessionID, bytes: bytes,
                                     attentionID: attentionID, replyID: replyID, includeAppearance: includeAppearance,
-                                    attachmentName: attachmentName)
+                                    attachmentName: attachmentName, previewPort: previewPort)
         let reply = try await withCheckedThrowingContinuation { continuation in
             pending[id] = continuation
             timeouts[id] = Task { [weak self, weak peer] in

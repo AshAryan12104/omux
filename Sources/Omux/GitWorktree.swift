@@ -5,6 +5,75 @@ enum GitWorktree {
         let number: Int
         let state: String
         let url: URL
+        let title: String?
+        let isDraft: Bool?
+        let reviewDecision: String?
+        let reviewRequests: [Reviewer]?
+        let statusCheckRollup: [Check]?
+
+        struct Reviewer: Codable, Sendable {
+            let login: String?
+            let name: String?
+            let slug: String?
+
+            var label: String? { login ?? slug ?? name }
+        }
+
+        struct Check: Codable, Sendable {
+            let name: String?
+            let context: String?
+            let status: String?
+            let conclusion: String?
+            let state: String?
+            let detailsUrl: URL?
+            let targetUrl: URL?
+
+            enum Outcome { case failed, pending, passed, neutral }
+
+            var label: String { name ?? context ?? "Check" }
+            var url: URL? {
+                [detailsUrl, targetUrl].compactMap { $0 }.first(where: GitWorktree.safeWebURL)
+            }
+
+            var outcome: Outcome {
+                switch conclusion?.uppercased() {
+                case "SUCCESS": return .passed
+                case "NEUTRAL", "SKIPPED": return .neutral
+                case "FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE": return .failed
+                default: break
+                }
+                switch state?.uppercased() {
+                case "SUCCESS": return .passed
+                case "FAILURE", "ERROR": return .failed
+                default: return status?.uppercased() == "COMPLETED" ? .neutral : .pending
+                }
+            }
+        }
+
+        var checks: [Check] { statusCheckRollup ?? [] }
+        var checkSummary: String? {
+            guard !checks.isEmpty else { return nil }
+            let failures = checks.count(where: { $0.outcome == .failed })
+            let pending = checks.count(where: { $0.outcome == .pending })
+            if failures > 0 { return "\(failures) failed" }
+            if pending > 0 { return "\(pending) pending" }
+            return checks.contains(where: { $0.outcome == .passed }) ? "Checks passed" : "Checks skipped"
+        }
+
+        var reviewStatus: String {
+            if state != "OPEN" { return state.capitalized }
+            if isDraft == true { return "Draft" }
+            switch reviewDecision {
+            case "APPROVED": return "Approved"
+            case "CHANGES_REQUESTED": return "Changes requested"
+            case "REVIEW_REQUIRED": return "Review required"
+            default: return "Open"
+            }
+        }
+    }
+
+    nonisolated private static func safeWebURL(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "https" && url.host != nil && url.user == nil && url.password == nil
     }
 
     enum PullRequestError: LocalizedError {
@@ -63,17 +132,29 @@ enum GitWorktree {
         let pipe = Pipe()
         process.executableURL = URL(fileURLWithPath: executable)
         process.currentDirectoryURL = folder
-        process.arguments = ["pr", "view", "--json", "number,state,url"]
+        process.arguments = ["pr", "view", "--json",
+                             "number,state,url,title,isDraft,reviewDecision,reviewRequests,statusCheckRollup"]
         process.environment = ProcessInfo.processInfo.environment.merging(["GH_PROMPT_DISABLED": "1"]) { _, new in new }
         process.standardInput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         process.standardOutput = pipe
         try process.run()
-        let output = try pipe.fileHandleForReading.readToEnd() ?? Data()
+        let deadline = DispatchWorkItem { if process.isRunning { process.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(20), execute: deadline)
+        defer { deadline.cancel() }
+        var output = Data()
+        let input = pipe.fileHandleForReading
+        while let data = try input.read(upToCount: 32_768), !data.isEmpty {
+            output.append(data)
+            if output.count > 2 * 1024 * 1024 {
+                if process.isRunning { process.terminate() }
+                throw PullRequestError.unavailable
+            }
+        }
         process.waitUntilExit()
         guard process.terminationStatus == 0,
               let pull = try? JSONDecoder().decode(PullRequest.self, from: output),
-              pull.url.scheme?.lowercased() == "https", pull.url.host != nil else { throw PullRequestError.unavailable }
+              safeWebURL(pull.url) else { throw PullRequestError.unavailable }
         return pull
     }
 

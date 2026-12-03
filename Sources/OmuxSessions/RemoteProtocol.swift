@@ -69,6 +69,7 @@ struct RemoteRequest: Codable {
     enum Operation: String, Codable {
         case list, screen, input, reply, receipt
         case attachmentStart, attachmentChunk, attachmentFinish, attachmentCancel
+        case previewList, previewOpen
     }
     let id: UUID
     let operation: Operation
@@ -78,6 +79,7 @@ struct RemoteRequest: Codable {
     var replyID: UUID? = nil
     var includeAppearance: Bool? = nil
     var attachmentName: String? = nil
+    var previewPort: UInt16? = nil
 }
 
 struct RemoteReply: Codable {
@@ -86,6 +88,7 @@ struct RemoteReply: Codable {
     var screen: TerminalSnapshot?
     var error: String?
     var accepted: Bool?
+    var previewPorts: [UInt16]?
 }
 
 enum RemoteTLS {
@@ -114,6 +117,8 @@ final class RemotePeer {
     private var closed = false
     private var deadline: Task<Void, Never>?
     private var writes = 0
+    private var preview: NWConnection?
+    private var previewDeadline: Task<Void, Never>?
     var onReady: (() -> Void)?
     var onFrame: ((Data) -> Void)?
     var onClose: ((any Error) -> Void)?
@@ -172,6 +177,8 @@ final class RemotePeer {
         closed = true
         deadline?.cancel()
         connection.stateUpdateHandler = nil
+        previewDeadline?.cancel()
+        preview?.cancel()
         connection.cancel()
         onClose?(error)
         onReady = nil
@@ -187,14 +194,72 @@ final class RemotePeer {
                 if let data { self.consume(data) }
                 if let error { self.close(error) }
                 else if complete { self.close() }
-                else { self.receive() }
+                else if self.preview == nil { self.receive() }
             }
         }
     }
 
+    func openPreview(_ port: UInt16, acknowledgement: RemoteReply) {
+        let upstream = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
+        preview = upstream
+        previewDeadline = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            if !Task.isCancelled { self?.close(RemoteSessionError.timeout) }
+        }
+        upstream.stateUpdateHandler = { [weak self, weak upstream] state in
+            MainActor.assumeIsolated {
+                guard let self, let upstream, !self.closed else { return }
+                switch state {
+                case .ready:
+                    self.previewDeadline?.cancel()
+                    do { try self.send(acknowledgement) }
+                    catch { self.close(error); return }
+                    let pending = self.buffer
+                    self.buffer.removeAll()
+                    if pending.isEmpty {
+                        self.relay(from: self.connection, to: upstream)
+                    } else {
+                        self.forward(pending, from: self.connection, to: upstream)
+                    }
+                    self.relay(from: upstream, to: self.connection)
+                case .failed(let error): self.close(error)
+                case .cancelled: self.close()
+                default: break
+                }
+            }
+        }
+        upstream.start(queue: .main)
+    }
+
+    private func relay(from source: NWConnection, to destination: NWConnection) {
+        guard !closed else { return }
+        source.receive(minimumIncompleteLength: 1, maximumLength: 32_768) { [weak self] data, _, complete, error in
+            MainActor.assumeIsolated {
+                guard let self, !self.closed else { return }
+                if let error { self.close(error) }
+                else if let data, !data.isEmpty {
+                    self.forward(data, from: source, to: destination, complete: complete)
+                } else if complete { self.close() }
+                else { self.relay(from: source, to: destination) }
+            }
+        }
+    }
+
+    private func forward(_ data: Data, from source: NWConnection, to destination: NWConnection,
+                         complete: Bool = false) {
+        destination.send(content: data, completion: .contentProcessed { [weak self] error in
+            MainActor.assumeIsolated {
+                guard let self, !self.closed else { return }
+                if let error { self.close(error) }
+                else if complete { self.close() }
+                else { self.relay(from: source, to: destination) }
+            }
+        })
+    }
+
     private func consume(_ data: Data) {
         buffer.append(data)
-        while !closed, let newline = buffer.firstIndex(of: 10) {
+        while !closed, preview == nil, let newline = buffer.firstIndex(of: 10) {
             let frame = Data(buffer[..<newline])
             buffer.removeSubrange(buffer.startIndex...newline)
             guard !frame.isEmpty, frame.count <= Self.frameLimit else {
