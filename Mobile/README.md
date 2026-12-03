@@ -12,3 +12,12 @@ The iPhone companion connects to a Mac running Omux so you can view terminal out
 If Xcode requires a different bundle identifier for your team, check the project’s URL scheme before testing account sign-in. The configured OAuth redirect must match the callback scheme used by the app.
 
 [Mobile access guide](../docs/user-guide.md#connect-using-your-omnix-account) · [Android companion](../Android/README.md)
+
+## Simulator build
+
+Run from the repository root with Xcode's iOS Simulator SDK installed. This is the command used by CI.
+
+```sh
+xcodebuild -project Mobile/OmuxMobile.xcodeproj -scheme OmuxMobile \
+  -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+```

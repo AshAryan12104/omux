@@ -1,0 +1,45 @@
+name: Security regressions
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  database:
+    name: PostgreSQL account isolation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: omux_ci
+          POSTGRES_PASSWORD: omux_ci
+        options: >-
+          --health-cmd "pg_isready -U postgres -d omux_ci"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Apply migrations and check isolation
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          run_sql() {
+            docker exec -i "$POSTGRES_CONTAINER" psql -U postgres -d omux_ci -X -v ON_ERROR_STOP=1 "$@"
+          }
+          run_sql < supabase/tests/fixtures/auth.sql
+          for migration in supabase/migrations/*.sql; do
+            run_sql --single-transaction -f - < "$migration"
+          done
+          for test in supabase/tests/*.sql; do
+            run_sql < "$test"
+          done
