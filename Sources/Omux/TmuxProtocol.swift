@@ -137,7 +137,11 @@ nonisolated struct TmuxProtocol {
             if bytes[index] == 92, index + 3 < bytes.count,
                (48...51).contains(bytes[index + 1]), (48...55).contains(bytes[index + 2]),
                (48...55).contains(bytes[index + 3]) {
-                output.append((bytes[index + 1] - 48) * 64 + (bytes[index + 2] - 48) * 8 + (bytes[index + 3] - 48))
+                let highDigit = bytes[index + 1] - 48
+                let middleDigit = bytes[index + 2] - 48
+                let lowDigit = bytes[index + 3] - 48
+                let decodedByte = (highDigit << 6) | (middleDigit << 3) | lowDigit
+                output.append(decodedByte)
                 index += 4
             } else {
                 output.append(bytes[index])
