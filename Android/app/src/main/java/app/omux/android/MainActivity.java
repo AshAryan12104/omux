@@ -1,5 +1,6 @@
 package app.omux.android;
 
+import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
@@ -37,6 +38,8 @@ import android.widget.TextView;
 import androidx.activity.ComponentActivity;
 import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.core.content.FileProvider;
 
 import com.google.zxing.client.android.Intents;
 import com.journeyapps.barcodescanner.ScanContract;
@@ -46,6 +49,7 @@ import com.journeyapps.barcodescanner.ScanOptions;
 import org.json.JSONException;
 
 import java.io.IOException;
+import java.io.File;
 import java.net.SocketTimeoutException;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -68,6 +72,18 @@ public final class MainActivity extends ComponentActivity {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService network = Executors.newSingleThreadExecutor();
+    private final ExecutorService updateNetwork = Executors.newSingleThreadExecutor();
+    private boolean checkingForUpdates;
+    private File pendingUpdate;
+    private final ActivityResultLauncher<Intent> updatePermission = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(), result -> {
+                if (pendingUpdate == null) return;
+                if (getPackageManager().canRequestPackageInstalls()) openUpdateInstaller();
+                else {
+                    pendingUpdate.delete();
+                    pendingUpdate = null;
+                }
+            });
     private final Runnable refresh = this::refresh;
     private final Runnable discover = this::discoverDevices;
     private final OnBackPressedCallback back = new OnBackPressedCallback(false) {
@@ -181,6 +197,7 @@ public final class MainActivity extends ComponentActivity {
         client = null;
         handler.removeCallbacksAndMessages(null);
         network.shutdownNow();
+        updateNetwork.shutdownNow();
         super.onDestroy();
     }
 
@@ -403,11 +420,105 @@ public final class MainActivity extends ComponentActivity {
         place(form, heading("Remote access", 18), 24);
         place(form, button("Open Tailscale", false, this::openTailscale), 8);
         place(form, button("Terminal preferences", false, this::showTerminalPreferences), 8);
+        place(form, button("Check for updates", false, this::checkForAppUpdates), 8);
         if (accountSession != null) {
             Button signOut = button("Sign out", false, this::signOut);
             signOut.setEnabled(!accountConnecting);
             place(form, signOut, 24);
         }
+    }
+
+    private void checkForAppUpdates() {
+        if (checkingForUpdates) return;
+        checkingForUpdates = true;
+        updateNetwork.execute(() -> {
+            try {
+                String version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+                AppUpdates.Update update = AppUpdates.latest(version);
+                runOnUiThread(() -> {
+                    checkingForUpdates = false;
+                    if (isFinishing() || isDestroyed()) return;
+                    if (update == null) {
+                        updateMessage("No Android update is available.");
+                        return;
+                    }
+                    new AlertDialog.Builder(this).setTitle("Omux " + update.version() + " is available")
+                            .setMessage("Download the verified update and install it with Android’s package installer.")
+                            .setNegativeButton("Later", null)
+                            .setPositiveButton("Download and install", (dialog, which) -> downloadAppUpdate(update))
+                            .show();
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    checkingForUpdates = false;
+                    updateMessage("Couldn’t check for updates. Try again when you’re online.");
+                });
+            }
+        });
+    }
+
+    private void downloadAppUpdate(AppUpdates.Update update) {
+        if (checkingForUpdates) return;
+        checkingForUpdates = true;
+        android.widget.Toast.makeText(this, "Downloading Omux…", android.widget.Toast.LENGTH_SHORT).show();
+        updateNetwork.execute(() -> {
+            try {
+                File file = AppUpdates.download(getApplicationContext(), update);
+                runOnUiThread(() -> {
+                    checkingForUpdates = false;
+                    if (isFinishing() || isDestroyed()) {
+                        file.delete();
+                        return;
+                    }
+                    if (pendingUpdate != null) pendingUpdate.delete();
+                    pendingUpdate = file;
+                    if (getPackageManager().canRequestPackageInstalls()) {
+                        openUpdateInstaller();
+                    } else {
+                        new AlertDialog.Builder(this).setTitle("Allow Omux updates")
+                                .setMessage("Android requires permission for Omux to open the package installer.")
+                                .setNegativeButton("Cancel", (dialog, which) -> discardPendingUpdate())
+                                .setOnCancelListener(dialog -> discardPendingUpdate())
+                                .setPositiveButton("Open Android settings", (dialog, which) -> {
+                                    Intent settings = new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                            Uri.fromParts("package", getPackageName(), null));
+                                    try { updatePermission.launch(settings); }
+                                    catch (android.content.ActivityNotFoundException error) {
+                                        discardPendingUpdate();
+                                        updateMessage("Android’s app installation settings are unavailable.");
+                                    }
+                                }).show();
+                    }
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    checkingForUpdates = false;
+                    updateMessage("Couldn’t verify or download this update. It must match this app’s signing key.");
+                });
+            }
+        });
+    }
+
+    private void openUpdateInstaller() {
+        Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".updates", pendingUpdate);
+        Intent install = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try { startActivity(install); }
+        catch (android.content.ActivityNotFoundException error) {
+            discardPendingUpdate();
+            updateMessage("Android’s package installer is unavailable.");
+        }
+    }
+
+    private void discardPendingUpdate() {
+        if (pendingUpdate != null) pendingUpdate.delete();
+        pendingUpdate = null;
+    }
+
+    private void updateMessage(String message) {
+        if (isFinishing() || isDestroyed()) return;
+        new AlertDialog.Builder(this).setTitle("Omux updates").setMessage(message)
+                .setPositiveButton("OK", null).show();
     }
 
     private void showTerminalPreferences() {

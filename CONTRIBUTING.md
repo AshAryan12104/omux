@@ -20,6 +20,7 @@ Install tmux to exercise the live tmux and fixture SSH tests. Set `OMUX_TEST_TMU
 | Session transport and account services | [Sources/OmuxSessions](Sources/OmuxSessions) |
 | Desktop and shared tests | [Tests/OmuxTests](Tests/OmuxTests) |
 | Companion builds | [Android](Android/README.md), [iPhone](Mobile/README.md) |
+| In-app update releases | [Release signing and update publication](docs/app-updates.md) |
 | Account backend | [Supabase migrations](supabase/migrations), [push function](supabase/functions/omux-push) |
 
 Use a test workspace and account for changes that affect pairing, authentication, or terminal input. Exercise the normal app flow, such as disconnecting and reconnecting a phone or quitting and reopening Omux. Note which devices and OS versions you used.

@@ -11,7 +11,8 @@ let package = Package(
         .library(name: "OmuxSessions", targets: ["OmuxSessions"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.21.0")
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.21.0"),
+        .package(url: "https://github.com/sparkle-project/Sparkle.git", exact: "2.10.1")
     ],
     targets: [
         .target(name: "OmuxSessions", resources: [.process("Resources")]),
@@ -19,8 +20,10 @@ let package = Package(
         .executableTarget(name: "OmuxControl", dependencies: ["OmuxSessions"]),
         .executableTarget(
             name: "Omux",
-            dependencies: ["OmuxSessions", .product(name: "SwiftTerm", package: "SwiftTerm")],
-            swiftSettings: [.defaultIsolation(MainActor.self)]
+            dependencies: ["OmuxSessions", .product(name: "SwiftTerm", package: "SwiftTerm"),
+                           .product(name: "Sparkle", package: "Sparkle", condition: .when(platforms: [.macOS]))],
+            swiftSettings: [.defaultIsolation(MainActor.self)],
+            linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
         ),
         .testTarget(name: "OmuxTests", dependencies: ["OmuxSessions", "Omux"])
     ]
