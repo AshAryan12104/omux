@@ -180,6 +180,7 @@ struct WorkspaceView: View {
         }
         .sheet(isPresented: $model.showsOmnixTaskHandoff) {
             OmnixTaskHandoffView(model: model, folder: model.active.folder)
+        }
         .sheet(item: $model.workspaceForPullRequest) { workspace in
             PullRequestStatusView(workspace: workspace) { model.lookUpPullRequest(in: workspace) }
         }
