@@ -1,23 +1,33 @@
 {
-  "pins": [
+  "originHash" : "1fbc715074a26b9a3d726d672feeec2e48c8692760ea0b60b6d594f0607097f0",
+  "pins" : [
     {
-      "identity": "swift-argument-parser",
-      "kind": "remoteSourceControl",
-      "location": "https://github.com/apple/swift-argument-parser",
-      "state": {
-        "revision": "6a52f3251125d74daf04fcbd5e6f08a75d074382",
-        "version": "1.8.2"
+      "identity" : "sparkle",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/sparkle-project/Sparkle.git",
+      "state" : {
+        "revision" : "ab7d71291238df6e0492143b120c9b696a35f603",
+        "version" : "2.10.1"
       }
     },
     {
-      "identity": "swiftterm",
-      "kind": "remoteSourceControl",
-      "location": "https://github.com/migueldeicaza/SwiftTerm.git",
-      "state": {
-        "revision": "222bb3b8dfeeb64ebc37873f5564e5fd241fcbb5",
-        "version": "1.21.0"
+      "identity" : "swift-argument-parser",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/apple/swift-argument-parser",
+      "state" : {
+        "revision" : "6a52f3251125d74daf04fcbd5e6f08a75d074382",
+        "version" : "1.8.2"
+      }
+    },
+    {
+      "identity" : "swiftterm",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/migueldeicaza/SwiftTerm.git",
+      "state" : {
+        "revision" : "222bb3b8dfeeb64ebc37873f5564e5fd241fcbb5",
+        "version" : "1.21.0"
       }
     }
   ],
-  "version": 2
+  "version" : 3
 }
