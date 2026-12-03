@@ -19,14 +19,14 @@ struct OmnixTaskLink {
 struct OmnixTaskHandoffView: View {
     let model: AppModel
     @Environment(\.dismiss) private var dismiss
-    @SwiftUI.State private var folder: URL
-    @SwiftUI.State private var taskLink = ""
-    @SwiftUI.State private var choosingFolder = false
-    @SwiftUI.State private var folderError: String?
+    @ViewState private var folder: URL
+    @ViewState private var taskLink = ""
+    @ViewState private var choosingFolder = false
+    @ViewState private var folderError: String?
 
     init(model: AppModel, folder: URL) {
         self.model = model
-        _folder = SwiftUI.State(initialValue: folder)
+        _folder = ViewState(initialValue: folder)
     }
 
     private var task: OmnixTaskLink? { OmnixTaskLink(taskLink) }
