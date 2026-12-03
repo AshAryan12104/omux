@@ -612,13 +612,21 @@ struct WorkspaceView: View {
                 .buttonStyle(.borderless)
                 .help("Forward a port from this SSH host")
             }
-            if !workspace.listeningPorts.isEmpty {
+            if !workspace.listeningPorts.isEmpty || !model.mobileAccess.previewPorts.isEmpty {
                 Menu {
+                    ForEach(model.mobileAccess.previewPorts.sorted(), id: \.self) { port in
+                        Button("Stop sharing port \(port)") { model.mobileAccess.stopPreview(port) }
+                    }
                     ForEach(workspace.listeningPorts, id: \.self) { port in
-                        Button("localhost:\(port)") { model.openLocalPort(port, in: workspace) }
+                        Button("Open localhost:\(port)") { model.openLocalPort(port, in: workspace) }
+                        if !model.mobileAccess.previewPorts.contains(port) {
+                            Button("Share port \(port) with paired phones") { model.mobileAccess.sharePreview(port) }
+                                .disabled(model.mobileAccess.port == nil)
+                        }
                     }
                 } label: {
-                    Label("\(workspace.listeningPorts.count) listening", systemImage: "network")
+                    Label(model.mobileAccess.previewPorts.isEmpty ? "\(workspace.listeningPorts.count) listening"
+                          : "\(model.mobileAccess.previewPorts.count) shared", systemImage: "network")
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
