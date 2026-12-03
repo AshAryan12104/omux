@@ -1,0 +1,470 @@
+import OmuxSessions
+import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
+
+private typealias ViewState<Value> = SwiftUI.State<Value>
+
+@main
+struct OmuxMobileApp: App {
+    @ViewState private var connection = MobileConnection()
+    @ViewState private var account = PhoneAccount()
+    @ViewState private var attemptedDevice: AccountDevice?
+    @ViewState private var attemptedAt = Date.distantPast
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some Scene {
+        WindowGroup {
+            NavigationStack {
+                if connection.state == .connected {
+                    TerminalList(connection: connection, account: account)
+                } else {
+                    DevicesView(connection: connection, account: account)
+                }
+            }
+            .id(connection.state == .connected)
+            .tint(.gray)
+            .onOpenURL { url in
+                if url.scheme == PhoneAccount.scheme {
+                    Task {
+                        if await account.handle(url) {
+                            attemptedDevice = nil
+                            await account.refreshDevices()
+                            connectIfOnlyMac()
+                        }
+                    }
+                } else if connection.state == .disconnected,
+                          (try? SessionPairing(link: url.absoluteString)) != nil {
+                    connection.pairingLink = url.absoluteString
+                }
+            }
+            .task(id: scenePhase) {
+                guard scenePhase == .active else { return }
+                attemptedDevice = nil
+                while !Task.isCancelled {
+                    if connection.state == .disconnected {
+                        await account.refreshDevices()
+                        if !Task.isCancelled { connectIfOnlyMac() }
+                    }
+                    try? await Task.sleep(for: .seconds(8))
+                }
+            }
+        }
+    }
+
+    private func connectIfOnlyMac() {
+        guard connection.state == .disconnected else { return }
+        let preferred = account.devices.first { $0.id == account.preferredDeviceID }
+        guard let device = preferred ?? (account.devices.count == 1 ? account.devices.first : nil),
+              device != attemptedDevice || (connection.retriesAccountConnection
+                  && Date().timeIntervalSince(attemptedAt) >= 15) else { return }
+        attemptedDevice = device
+        attemptedAt = .now
+        connection.connect(to: device)
+    }
+}
+
+private struct DevicesView: View {
+    let connection: MobileConnection
+    let account: PhoneAccount
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        List {
+            Section("Your Macs") {
+                if account.identity == nil {
+                    Button {
+                        if let url = account.authorizationURL() { openURL(url) }
+                    } label: {
+                        Label("Sign In with Omnix", systemImage: "person.crop.circle")
+                    }
+                    .disabled(account.signingIn || connection.state == .connecting)
+                    Text("Use the same account on your Mac and phone to connect automatically.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(account.devices) { device in
+                    Button {
+                        account.preferredDeviceID = device.id
+                        connection.connect(to: device)
+                    } label: {
+                        Label(device.name, systemImage: "desktopcomputer")
+                    }
+                    .disabled(connection.state == .connecting)
+                }
+                if account.identity != nil && account.devices.isEmpty && !account.checking {
+                    Text("Open omux on a Mac signed in to this account.")
+                        .foregroundStyle(.secondary)
+                }
+                if connection.state == .connecting {
+                    ProgressView("Connecting…")
+                    Button("Cancel") { connection.disconnect() }
+                }
+                if let error = connection.connectionError ?? account.error {
+                    Text(error).foregroundStyle(.secondary)
+                }
+            }
+            Section("Other Devices") {
+                if connection.remembersMac {
+                    Button {
+                        connection.connect()
+                    } label: {
+                        Label("Saved Device", systemImage: "desktopcomputer")
+                    }
+                    .disabled(connection.state == .connecting)
+                }
+                NavigationLink {
+                    AddDeviceView(connection: connection)
+                } label: {
+                    Label("Add Device", systemImage: "plus.circle")
+                }
+                .disabled(connection.state == .connecting)
+            }
+        }
+        .navigationTitle("Devices")
+        .refreshable { await account.refreshDevices() }
+        .toolbar {
+            NavigationLink {
+                MobileAccountView(connection: connection, account: account)
+            } label: {
+                Label("Account", systemImage: "person.crop.circle")
+            }
+        }
+    }
+}
+
+private struct MobileAccountView: View {
+    let connection: MobileConnection
+    let account: PhoneAccount
+    @Environment(\.openURL) private var openURL
+    @AppStorage("terminalTextSize") private var textSize = 14
+    @AppStorage("followTerminalOutput") private var followOutput = true
+
+    var body: some View {
+        Form {
+            Section("Omnix") {
+                if let identity = account.identity {
+                    Label(identity.email ?? "Signed in", systemImage: "person.crop.circle")
+                    if account.needsAuthorization {
+                        Button("Verify Account", action: startSignIn)
+                    }
+                    Button("Sign Out", role: .destructive) {
+                        connection.disconnect()
+                        connection.forgetMac()
+                        Task { await account.signOut() }
+                    }
+                } else {
+                    Button("Sign In with Omnix", action: startSignIn)
+                }
+                if let error = account.error {
+                    Text(error).foregroundStyle(.secondary)
+                }
+            }
+            Section("Terminal") {
+                Stepper("Text Size · \(textSize)", value: $textSize, in: 11...22)
+                Toggle("Follow New Output", isOn: $followOutput)
+            }
+            Section("Remote Access") {
+                Link("Set Up Tailscale", destination: URL(string: "https://tailscale.com/download/ios")!)
+            }
+        }
+        .navigationTitle("Account")
+    }
+
+    private func startSignIn() {
+        if let url = account.authorizationURL() { openURL(url) }
+    }
+}
+
+private struct AddDeviceView: View {
+    @Bindable var connection: MobileConnection
+    @ViewState private var showsScanner = false
+    @ViewState private var scannerError: String?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                Text("Scan a QR code or paste a pairing link from Mobile Access on a Mac.")
+                    .foregroundStyle(.secondary)
+
+                #if os(iOS)
+                Button {
+                    showsScanner = true
+                } label: {
+                    Label("Scan QR Code", systemImage: "qrcode.viewfinder")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+                .disabled(connection.state == .connecting)
+                .sheet(isPresented: $showsScanner) {
+                    NavigationStack {
+                        PairingScanner { result in
+                            showsScanner = false
+                            switch result {
+                            case .success(let link):
+                                scannerError = nil
+                                connection.pairingLink = link
+                                connection.connect()
+                            case .failure(let error):
+                                scannerError = error.localizedDescription
+                            }
+                        }
+                        .navigationTitle("Scan Pairing Code")
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Cancel") { showsScanner = false }
+                            }
+                        }
+                    }
+                }
+                #endif
+
+                SecureField("Pairing link", text: $connection.pairingLink)
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
+                    #endif
+                    .textFieldStyle(.roundedBorder)
+                    .disabled(connection.state == .connecting)
+                    .onChange(of: connection.pairingLink) { _, _ in scannerError = nil }
+                    .onSubmit { connection.connect() }
+
+                if let error = scannerError ?? connection.connectionError {
+                    Label(error, systemImage: "exclamationmark.circle")
+                        .font(.footnote)
+                        .accessibilityAddTraits(.updatesFrequently)
+                }
+
+                if connection.state == .connecting {
+                    HStack {
+                        ProgressView()
+                        Text("Connecting…")
+                        Spacer()
+                        Button("Cancel") { connection.disconnect() }
+                    }
+                } else {
+                    Button {
+                        scannerError = nil
+                        connection.connect()
+                    } label: {
+                        Text("Connect")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .disabled(connection.pairingLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                    if connection.remembersMac {
+                        Button("Forget Mac", role: .destructive) { connection.forgetMac() }
+                            .font(.footnote)
+                    }
+                }
+            }
+            .frame(maxWidth: 400)
+            .padding(24)
+            .frame(maxWidth: .infinity)
+        }
+        .navigationTitle("Add Device")
+    }
+}
+
+private struct TerminalList: View {
+    let connection: MobileConnection
+    let account: PhoneAccount
+    @ViewState private var search = ""
+
+    private var matchingTerminals: [TerminalSessionInfo] {
+        guard !search.isEmpty else { return connection.terminals }
+        return connection.terminals.filter {
+            $0.title.localizedCaseInsensitiveContains(search)
+            || $0.directory.localizedCaseInsensitiveContains(search)
+        }
+    }
+
+    var body: some View {
+        List(matchingTerminals) { terminal in
+            NavigationLink {
+                TerminalDetail(connection: connection, terminalID: terminal.id, title: terminal.title)
+            } label: {
+                VStack(alignment: .leading, spacing: 5) {
+                    Label(terminal.title.isEmpty ? "Terminal" : terminal.title, systemImage: "terminal")
+                        .font(.headline)
+                        .lineLimit(1)
+                    Text(terminal.directory)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if !terminal.isRunning {
+                        Text("Exited")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 5)
+            }
+        }
+        .overlay {
+            if connection.terminals.isEmpty {
+                ContentUnavailableView(
+                    "No Terminals", systemImage: "terminal",
+                    description: Text("Open a terminal in omux on your Mac.")
+                )
+            }
+        }
+        .navigationTitle("Terminals")
+        .searchable(text: $search, prompt: "Find a terminal")
+        .toolbar {
+            NavigationLink {
+                MobileAccountView(connection: connection, account: account)
+            } label: {
+                Label("Account", systemImage: "person.crop.circle")
+            }
+            Button("Devices") { connection.disconnect() }
+        }
+    }
+}
+
+private struct TerminalDetail: View {
+    let connection: MobileConnection
+    let terminalID: UUID
+    let title: String
+    @ViewState private var input = ""
+    @AppStorage("terminalTextSize") private var textSize = 14
+    @AppStorage("followTerminalOutput") private var followOutput = true
+
+    private var terminal: TerminalSessionInfo? {
+        connection.terminals.first { $0.id == terminalID }
+    }
+
+    private var canSend: Bool {
+        terminal?.isRunning == true && !connection.sending
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let screen = connection.screen, screen.session.id == terminalID {
+                let output = screen.lines.reversed().drop(while: \.isEmpty).reversed().joined(separator: "\n")
+                ScrollViewReader { proxy in
+                    ScrollView([.vertical, .horizontal]) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(verbatim: output)
+                                .font(.system(size: Double(textSize), design: .monospaced))
+                                .lineSpacing(2)
+                                .fixedSize(horizontal: true, vertical: true)
+                                .textSelection(.enabled)
+                            Color.clear.frame(width: 1, height: 1).id("latest")
+                        }
+                        .padding(16)
+                    }
+                    .defaultScrollAnchor(.topLeading)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .background(.black)
+                    .foregroundStyle(.white)
+                    .onChange(of: output) { _, _ in
+                        if followOutput { proxy.scrollTo("latest", anchor: .bottomLeading) }
+                    }
+                    .toolbar {
+                        Menu {
+                            #if os(iOS)
+                            Button("Copy Output") { UIPasteboard.general.string = output }
+                            #endif
+                            Button("Jump to Latest") { proxy.scrollTo("latest", anchor: .bottomLeading) }
+                            Button("Increase Text Size") { textSize = min(22, textSize + 1) }
+                            Button("Decrease Text Size") { textSize = max(11, textSize - 1) }
+                            Toggle("Follow New Output", isOn: $followOutput)
+                        } label: {
+                            Label("Terminal Options", systemImage: "ellipsis.circle")
+                        }
+                    }
+                }
+            } else if terminal != nil {
+                ProgressView("Loading terminal…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ContentUnavailableView("Terminal Closed", systemImage: "terminal")
+            }
+
+            if let terminal {
+                Divider()
+                if terminal.isRunning {
+                    controls
+                } else {
+                    Text("Shell exited")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .padding()
+                }
+            }
+        }
+        .navigationTitle(terminal?.title ?? title)
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .onAppear { connection.select(terminalID) }
+        .onDisappear { connection.select(nil) }
+    }
+
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let error = connection.inputError {
+                Text(error)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            ScrollView(.horizontal) {
+                HStack {
+                    terminalKey("Return", "\r")
+                    terminalKey("Ctrl-C", "\u{03}")
+                    terminalKey("Esc", "\u{1B}")
+                    terminalKey("↑", "\u{1B}[A").accessibilityLabel("Up arrow")
+                    terminalKey("↓", "\u{1B}[B").accessibilityLabel("Down arrow")
+                    terminalKey("Tab", "\t")
+                    terminalKey("Left", "\u{1B}[D")
+                    terminalKey("Right", "\u{1B}[C")
+                    terminalKey("Ctrl-L", "\u{0C}")
+                }
+            }
+            .font(.system(.footnote, design: .monospaced))
+            .buttonStyle(.bordered)
+            .disabled(!canSend)
+
+            HStack {
+                TextField("Command or reply", text: $input)
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
+                    .submitLabel(.send)
+                    #endif
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(sendInput)
+                Button(action: sendInput) {
+                    Label("Send", systemImage: "arrow.up")
+                        .labelStyle(.iconOnly)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!canSend || input.isEmpty)
+            }
+        }
+        .padding(12)
+    }
+
+    private func terminalKey(_ label: String, _ value: String) -> some View {
+        Button(label) {
+            Task { _ = await connection.send(Data(value.utf8), to: terminalID) }
+        }
+    }
+
+    private func sendInput() {
+        guard canSend, !input.isEmpty else { return }
+        let submitted = input
+        Task {
+            if await connection.send(Data((submitted + "\r").utf8), to: terminalID), input == submitted {
+                input = ""
+            }
+        }
+    }
+}

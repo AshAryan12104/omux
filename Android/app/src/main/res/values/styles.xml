@@ -1,0 +1,8 @@
+<resources>
+    <style name="OmuxTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#ededed</item>
+        <item name="android:windowBackground">#111111</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
