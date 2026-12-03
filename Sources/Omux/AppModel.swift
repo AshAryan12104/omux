@@ -258,12 +258,23 @@ final class AppModel {
         select(workspace)
     }
 
-    func saveWorkspaceTemplate(named name: String) -> Bool {
+    func saveWorkspaceTemplate(named name: String, command: String = "") -> Bool {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, workspaceTemplates[name] == nil else { return false }
-        services.workspaceTemplates[name] = SavedWorkspace(active, retainShells: false)
+        guard !name.isEmpty, workspaceTemplates[name] == nil,
+              let command = SavedWorkspace.cleanTemplateCommand(command) else { return false }
+        var template = SavedWorkspace(active, retainShells: false)
+        template.templateCommand = command.isEmpty ? nil : command
+        services.workspaceTemplates[name] = template
         services.saveTemplates()
         return true
+    }
+
+    func updateWorkspaceTemplateCommand(named name: String, command: String) {
+        guard let command = SavedWorkspace.cleanTemplateCommand(command),
+              var template = workspaceTemplates[name] else { return }
+        template.templateCommand = command.isEmpty ? nil : command
+        services.workspaceTemplates[name] = template
+        services.saveTemplates()
     }
 
     func removeWorkspaceTemplate(named name: String) {

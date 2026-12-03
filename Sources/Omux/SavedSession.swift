@@ -54,6 +54,14 @@ struct SavedWorkspace: Codable {
     let terminalScrollback: Int?
     var mirrorsTmux: Bool? = nil
     var closedAt: Date? = nil
+    var templateCommand: String? = nil
+
+    static func cleanTemplateCommand(_ value: String) -> String? {
+        guard value.utf8.count <= 4096,
+              value.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) &&
+                  !CharacterSet.newlines.contains($0) }) else { return nil }
+        return value.trimmingCharacters(in: .whitespaces)
+    }
 
     init(_ workspace: Workspace, retainShells: Bool = true) {
         workspaceID = retainShells ? workspace.id : nil
