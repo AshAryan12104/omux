@@ -1,0 +1,291 @@
+import AppKit
+import CryptoKit
+import SwiftUI
+
+struct GitDiffRequest: Identifiable {
+    let id = UUID()
+    let folder: URL
+    var file: URL?
+}
+
+struct GitDiffView: View {
+    let request: GitDiffRequest
+    @Environment(\.dismiss) private var dismiss
+    @ViewState private var scope = Scope.unstaged
+    @ViewState private var reload = UUID()
+    @ViewState private var result: Result<Diff, any Error>?
+    @AppStorage("GitReviewNotes.v1") private var storedNotes = Data()
+    @ViewState private var showsHistory = false
+    @ViewState private var showsGitHubReview = false
+    @ViewState private var reviewDraft = ""
+    @ViewState private var commentTarget: CommentTarget?
+    @ViewState private var commentText = ""
+
+    private struct CommentTarget {
+        let key: String
+        let index: Int
+        let context: String
+    }
+
+    private struct Note: Codable, Identifiable {
+        var id: String { "\(revision):\(line)" }
+        let revision: String
+        let line: Int
+        let folder: String
+        let file: String?
+        let scope: String
+        let context: String
+        let text: String
+        let modified: Date
+    }
+
+    private var reviewNotes: [Note] {
+        (try? JSONDecoder().decode([Note].self, from: storedNotes)) ?? []
+    }
+
+    private enum Scope: String, CaseIterable, Identifiable, Sendable {
+        case unstaged = "Unstaged"
+        case staged = "Staged"
+        var id: Self { self }
+    }
+
+    private struct Diff: Sendable {
+        let text: String
+        let truncated: Bool
+    }
+
+    private struct GitFailure: LocalizedError {
+        let errorDescription: String?
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Label(request.file?.lastPathComponent ?? "Git Changes", systemImage: "arrow.triangle.branch")
+                    .font(.headline)
+                    .lineLimit(1)
+                Spacer()
+                Picker("Changes", selection: $scope) {
+                    ForEach(Scope.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .fixedSize()
+                Button { reload = UUID() } label: { Image(systemName: "arrow.clockwise") }
+                    .help("Refresh diff")
+                Button("Review History") { showsHistory = true }
+                if let result, case .success(let diff) = result {
+                    Button("GitHub Review…") {
+                        reviewDraft = reviewText(for: diff)
+                        showsGitHubReview = true
+                    }
+                }
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(14)
+            Divider()
+            if let result {
+                switch result {
+                case .success(let diff):
+                    if diff.text.isEmpty {
+                        Text("No \(scope.rawValue.lowercased()) changes.")
+                            .foregroundStyle(Palette.muted)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        diffContent(diff)
+                    }
+                case .failure(let error):
+                    Text(error.localizedDescription)
+                        .padding()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            } else {
+                ProgressView("Reading Git changes…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .foregroundStyle(Palette.text)
+        .background(Palette.chrome)
+        .frame(minWidth: 640, idealWidth: 850, minHeight: 380, idealHeight: 580)
+        .task(id: LoadID(scope: scope, reload: reload)) {
+            result = nil
+            let update = await Self.load(folder: request.folder, file: request.file, scope: scope)
+            if !Task.isCancelled { result = update }
+        }
+        .alert("Diff Comment", isPresented: Binding(get: { commentTarget != nil }, set: { if !$0 { commentTarget = nil } })) {
+            TextField("Comment", text: $commentText)
+            Button("Save Comment") {
+                guard let target = commentTarget else { return }
+                let text = commentText.trimmingCharacters(in: .whitespacesAndNewlines)
+                saveComment(text, at: target)
+                commentTarget = nil
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+        .sheet(isPresented: $showsHistory) { historyView }
+        .sheet(isPresented: $showsGitHubReview) {
+            GitHubReviewView(folder: request.folder, draft: reviewDraft)
+        }
+    }
+
+    private var historyView: some View {
+        let notes = reviewNotes.filter { $0.folder == request.folder.standardizedFileURL.path }
+        return VStack(alignment: .leading) {
+            HStack {
+                Text("Review History").font(.headline)
+                Spacer()
+                Button("Done") { showsHistory = false }.keyboardShortcut(.cancelAction)
+            }
+            if notes.isEmpty {
+                Text("No saved comments for this folder.").foregroundStyle(.secondary)
+            } else {
+                List(notes) { note in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(note.text)
+                        Text(note.context).font(.system(.caption, design: .monospaced)).lineLimit(2)
+                        Text("\(note.file ?? "All Files") · \(note.scope) · Line \(note.line + 1) · \(note.modified.formatted())")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .textSelection(.enabled)
+                    .contextMenu {
+                        Button("Delete Comment") {
+                            persist(reviewNotes.filter { $0.id != note.id })
+                        }
+                    }
+                }
+            }
+        }
+        .padding()
+        .frame(minWidth: 460, minHeight: 260)
+    }
+
+    private func saveComment(_ text: String, at target: CommentTarget) {
+        var notes = reviewNotes.filter { $0.revision != target.key || $0.line != target.index }
+        if !text.isEmpty {
+            notes.insert(Note(revision: target.key, line: target.index, folder: request.folder.standardizedFileURL.path,
+                              file: request.file?.path, scope: scope.rawValue, context: String(target.context.prefix(500)),
+                              text: String(text.prefix(4000)), modified: .now), at: 0)
+        }
+        persist(notes)
+    }
+
+    private func persist(_ notes: [Note]) {
+        if let encoded = try? JSONEncoder().encode(Array(notes.prefix(250))) { storedNotes = encoded }
+    }
+
+    private struct LoadID: Equatable {
+        let scope: Scope
+        let reload: UUID
+    }
+
+    private func revision(for diff: Diff) -> String {
+        SHA256.hash(data: Data([request.folder.standardizedFileURL.path, request.file?.path ?? "",
+                                        scope.rawValue, diff.text].joined(separator: "\u{0}").utf8)).description
+    }
+
+    private func reviewText(for diff: Diff) -> String {
+        let key = revision(for: diff)
+        return reviewNotes.filter { $0.revision == key }.sorted { $0.line < $1.line }.map { note in
+            "Diff line \(note.line + 1)\n> \(note.context)\n\(note.text)"
+        }.joined(separator: "\n\n")
+    }
+
+    private func diffContent(_ diff: Diff) -> some View {
+        let lines = Array(diff.text.split(separator: "\n", omittingEmptySubsequences: false))
+        let key = revision(for: diff)
+        let notes = reviewNotes.filter { $0.revision == key }.reduce(into: [Int: String]()) {
+            $0[$1.line] = $1.text
+        }
+        return VStack(spacing: 0) {
+            ScrollView([.vertical, .horizontal]) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(lines.indices, id: \.self) { index in
+                        let line = lines[index]
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(line.isEmpty ? " " : String(line))
+                                .foregroundStyle(lineColor(line))
+                                .fixedSize()
+                            if let note = notes[index] {
+                                Label(note, systemImage: "text.bubble")
+                                    .foregroundStyle(Palette.text)
+                                    .padding(.vertical, 4)
+                            }
+                        }
+                        .contextMenu {
+                            Button(notes[index] == nil ? "Add Comment…" : "Edit Comment…") {
+                                commentText = notes[index] ?? ""
+                                commentTarget = CommentTarget(key: key, index: index, context: String(line))
+                            }
+                            if notes[index] != nil {
+                                Button("Remove Comment") { saveComment("", at: CommentTarget(key: key, index: index, context: "")) }
+                            }
+                        }
+                    }
+                }
+                .font(.system(size: 12, design: .monospaced))
+                .padding(12)
+                .textSelection(.enabled)
+            }
+            Divider()
+            HStack {
+                if diff.truncated { Text("Showing the first 256 KB.").foregroundStyle(Palette.muted) }
+                Spacer()
+                if !notes.isEmpty {
+                    Button("Copy Review") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(reviewText(for: diff), forType: .string)
+                    }
+                }
+                Button("Copy Diff") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(diff.text, forType: .string)
+                }
+            }
+            .padding(8)
+        }
+    }
+
+    private func lineColor(_ line: Substring) -> Color {
+        if line.hasPrefix("@@") { return .cyan }
+        if line.hasPrefix("+") && !line.hasPrefix("+++") { return .green }
+        if line.hasPrefix("-") && !line.hasPrefix("---") { return .red }
+        return Palette.text
+    }
+
+    @concurrent
+    private static func load(folder: URL, file: URL?, scope: Scope) async -> Result<Diff, any Error> {
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.currentDirectoryURL = folder
+        process.arguments = ["--no-pager", "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-color"]
+            + (scope == .staged ? ["--cached"] : [])
+            + ["--"] + (file.map { [$0.path] } ?? [])
+        process.standardOutput = output
+        process.standardError = output
+        process.standardInput = FileHandle.nullDevice
+        do {
+            try process.run()
+            let handle = output.fileHandleForReading
+            let limit = 256 * 1024
+            var data = Data()
+            while data.count <= limit,
+                  let bytes = try handle.read(upToCount: min(8192, limit + 1 - data.count)), !bytes.isEmpty {
+                data.append(bytes)
+            }
+            let truncated = data.count > limit
+            if truncated, process.isRunning { process.terminate() }
+            try handle.close()
+            process.waitUntilExit()
+            let text = String(decoding: data.prefix(limit), as: UTF8.self)
+            guard truncated || process.terminationStatus == 0 else {
+                return .failure(GitFailure(errorDescription: text.trimmingCharacters(in: .whitespacesAndNewlines)))
+            }
+            return .success(Diff(text: text, truncated: truncated))
+        } catch {
+            if process.isRunning { process.terminate() }
+            return .failure(error)
+        }
+    }
+}

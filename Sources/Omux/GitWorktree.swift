@@ -1,0 +1,117 @@
+import Foundation
+
+enum GitWorktree {
+    nonisolated struct PullRequest: Codable, Sendable {
+        let number: Int
+        let state: String
+        let url: URL
+    }
+
+    enum PullRequestError: LocalizedError {
+        case missingTool, unavailable, invalidReview, reviewFailed(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .missingTool: "Install the GitHub CLI to work with pull requests."
+            case .unavailable: "No pull request was found. Check that GitHub CLI is signed in and that this branch has a pull request."
+            case .invalidReview: "Choose an open pull request and enter a review up to 60 KB."
+            case .reviewFailed(let detail): detail.isEmpty ? "GitHub CLI could not confirm the submission. Check the pull request before retrying." : detail
+            }
+        }
+    }
+
+    @concurrent
+    static func submitReview(_ body: String, to pull: PullRequest, in folder: URL) async throws {
+        let content = Data(body.trimmingCharacters(in: .whitespacesAndNewlines).utf8)
+        let path = pull.url.path.split(separator: "/")
+        guard pull.state == "OPEN", pull.number > 0, pull.url.scheme == "https", pull.url.host != nil,
+              pull.url.user == nil, pull.url.password == nil, pull.url.query == nil, pull.url.fragment == nil,
+              path.count == 4, path[2] == "pull", Int(path[3]) == pull.number,
+              !content.isEmpty, content.count <= 60_000 else { throw PullRequestError.invalidReview }
+        guard let executable = LocalTool.executable(named: "gh") else { throw PullRequestError.missingTool }
+        let directory = FileManager.default.temporaryDirectory.appending(path: "omux-review-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let draft = directory.appending(path: "review.md")
+        try content.write(to: draft, options: .withoutOverwriting)
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.currentDirectoryURL = folder
+        process.arguments = ["pr", "review", pull.url.absoluteString, "--comment", "--body-file", draft.path]
+        process.environment = ProcessInfo.processInfo.environment.merging(["GH_PROMPT_DISABLED": "1"]) { _, new in new }
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = output
+        try process.run()
+        let deadline = DispatchWorkItem { if process.isRunning { process.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(25), execute: deadline)
+        defer { deadline.cancel() }
+        let details = try output.fileHandleForReading.readToEnd() ?? Data()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            let message = String(decoding: details.prefix(600), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw PullRequestError.reviewFailed(message)
+        }
+    }
+
+    @concurrent
+    static func pullRequest(in folder: URL) async throws -> PullRequest {
+        guard let executable = LocalTool.executable(named: "gh") else { throw PullRequestError.missingTool }
+        let process = Process()
+        let pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.currentDirectoryURL = folder
+        process.arguments = ["pr", "view", "--json", "number,state,url"]
+        process.environment = ProcessInfo.processInfo.environment.merging(["GH_PROMPT_DISABLED": "1"]) { _, new in new }
+        process.standardInput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        process.standardOutput = pipe
+        try process.run()
+        let output = try pipe.fileHandleForReading.readToEnd() ?? Data()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0,
+              let pull = try? JSONDecoder().decode(PullRequest.self, from: output),
+              pull.url.scheme?.lowercased() == "https", pull.url.host != nil else { throw PullRequestError.unavailable }
+        return pull
+    }
+
+    static func branch(in folder: URL) -> String? {
+        var directory = folder.standardizedFileURL
+        while true {
+            let marker = directory.appendingPathComponent(".git")
+            var isDirectory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: marker.path, isDirectory: &isDirectory) {
+                let gitDirectory: URL
+                if isDirectory.boolValue {
+                    gitDirectory = marker
+                } else {
+                    guard let pointer = readLine(from: marker), pointer.hasPrefix("gitdir: ") else { return nil }
+                    let path = String(pointer.dropFirst("gitdir: ".count))
+                    gitDirectory = URL(fileURLWithPath: path, isDirectory: true, relativeTo: directory).standardizedFileURL
+                }
+                guard let head = readLine(from: gitDirectory.appendingPathComponent("HEAD")) else { return nil }
+                let prefix = "ref: refs/heads/"
+                if head.hasPrefix(prefix) { return String(head.dropFirst(prefix.count)) }
+                if (head.count == 40 || head.count == 64), head.allSatisfy(\.isHexDigit) {
+                    return "Detached \(head.prefix(7))"
+                }
+                return nil
+            }
+            let parent = directory.deletingLastPathComponent()
+            guard parent.path != directory.path, !parent.path.isEmpty else { return nil }
+            directory = parent
+        }
+    }
+
+    private static func readLine(from url: URL) -> String? {
+        guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+              let file = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? file.close() }
+        guard let bytes = try? file.read(upToCount: 4096), let text = String(data: bytes, encoding: .utf8) else {
+            return nil
+        }
+        return text.split(whereSeparator: \.isNewline).first.map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+}

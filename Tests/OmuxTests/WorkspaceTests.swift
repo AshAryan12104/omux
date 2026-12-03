@@ -1,0 +1,441 @@
+import Foundation
+import OmuxSessions
+import Testing
+@testable import Omux
+
+@MainActor
+@Test func realShellStreamsOutputAndAcceptsPromptInput() async throws {
+    let root = FileManager.default.temporaryDirectory
+        .appending(path: "omux-test-\(UUID().uuidString)", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let hub = SessionHub()
+    let stream = hub.events()
+    let session = TerminalSession(directory: root, workspaceID: UUID(), hub: hub)
+    defer { session.close() }
+
+    #expect(hub.sessions.map(\.id) == [session.id])
+    #expect(hub.sessions[0].isRunning)
+
+    try hub.send(Data("printf '\\nOMUX_PROMPT:'; read answer; printf '\\nOMUX_REPLY=%s\\n' \"$answer\"\r".utf8), to: session.id)
+    let promptSeen = await waitForScreen(hub, session.id, containing: "OMUX_PROMPT:")
+    #expect(promptSeen)
+    try hub.send(Data("confirmed\r".utf8), to: session.id)
+    let replySeen = await waitForScreen(hub, session.id, containing: "OMUX_REPLY=confirmed")
+    #expect(replySeen)
+
+    try FileManager.default.createDirectory(at: root.appending(path: "nested"), withIntermediateDirectories: false)
+    try hub.send(Data("cd nested; printf '\\nOMUX_MOVED\\n'\r".utf8), to: session.id)
+    let directoryChanged = await waitForScreen(hub, session.id, containing: "OMUX_MOVED")
+    #expect(directoryChanged)
+    #expect(session.refreshDirectory().lastPathComponent == "nested")
+
+    session.close()
+    #expect(hub.sessions.isEmpty)
+    #expect(throws: SessionInputError.sessionUnavailable) { try hub.send(Data([13]), to: session.id) }
+
+    var iterator = stream.makeAsyncIterator()
+    let first = await iterator.next()
+    #expect(first?.kind == .opened)
+    var previous = try #require(first?.sequence)
+    var output = Data()
+    while let event = await iterator.next() {
+        #expect(event.sequence == previous + 1)
+        previous = event.sequence
+        if let bytes = event.bytes { output.append(bytes) }
+        if event.kind == .closed { break }
+    }
+    #expect(String(decoding: output, as: UTF8.self).contains("OMUX_REPLY=confirmed"))
+}
+
+@MainActor
+@Test func terminalAttachmentsInsertAShellSafePathIntoTheRunningPane() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let hub = SessionHub()
+    let session = TerminalSession(directory: root, workspaceID: UUID(), hub: hub)
+    defer { session.close() }
+    try hub.send(Data("printf '\\nOMUX_SHELL_READY\\n'\r".utf8), to: session.id)
+    try #require(await waitForScreen(hub, session.id, containing: "OMUX_SHELL_READY"))
+    let attachment = root.appending(path: "O'Brien screenshot.png")
+    try Data().write(to: attachment)
+    try hub.send(Data("test -f ".utf8), to: session.id)
+    #expect(session.view.insertAttachmentPaths([attachment]))
+    try hub.send(Data(" && printf '\\nOMUX_ATTACHMENT_PATH_OK\\n'\r".utf8), to: session.id)
+    #expect(await waitForScreen(hub, session.id, containing: "OMUX_ATTACHMENT_PATH_OK"))
+}
+
+@MainActor
+private func waitForScreen(_ hub: SessionHub, _ id: UUID, containing marker: String) async -> Bool {
+    for _ in 0..<180 {
+        if hub.snapshot(for: id)?.lines.contains(where: { $0.trimmingCharacters(in: .whitespaces) == marker }) == true {
+            return true
+        }
+        try? await Task.sleep(for: .milliseconds(30))
+    }
+    return false
+}
+
+@MainActor
+@Test func splitsNestAndClosingCollapsesOnlyTheTargetBranch() {
+    let base = Pane(Surface(content: .browser(BrowserSession())))
+    let right = Pane(Surface(content: .browser(BrowserSession())))
+    let below = Pane(Surface(content: .browser(BrowserSession())))
+    let tree = PaneTree.leaf(base)
+        .inserting(right, nextTo: base.id, direction: .right)
+        .inserting(below, nextTo: right.id, direction: .down)
+
+    #expect(tree.panes.map(\.id) == [base.id, right.id, below.id])
+    #expect(tree.removing(right.id)?.panes.map(\.id) == [base.id, below.id])
+    #expect(tree.removing(base.id)?.panes.map(\.id) == [right.id, below.id])
+}
+
+@MainActor
+@Test func focusFollowsAdjacentPanesAcrossNestedSplits() {
+    let left = Pane(Surface(content: .browser(BrowserSession())))
+    let top = Pane(Surface(content: .browser(BrowserSession())))
+    let bottom = Pane(Surface(content: .browser(BrowserSession())))
+    let tree = PaneTree.leaf(bottom)
+        .inserting(top, nextTo: bottom.id, direction: .up)
+        .inserting(left, nextTo: top.id, direction: .left)
+
+    #expect(tree.panes.map(\.id) == [left.id, top.id, bottom.id])
+    #expect(tree.adjacent(to: left.id, toward: .right)?.id == top.id)
+    #expect(tree.adjacent(to: top.id, toward: .down)?.id == bottom.id)
+    #expect(tree.adjacent(to: bottom.id, toward: .left) == nil)
+}
+
+@MainActor
+@Test func privateBrowserTabsAreExcludedFromSessionRestore() {
+    let normal = Surface(content: .browser(BrowserSession()))
+    let privateTab = Surface(content: .browser(BrowserSession(isPrivate: true)))
+    let pane = Pane(normal)
+    pane.add(privateTab)
+    let saved = SavedPaneTree(.leaf(pane))
+
+    guard case .pane(let tabs, let selected) = saved else {
+        Issue.record("Expected a saved pane.")
+        return
+    }
+    #expect(tabs.count == 1)
+    #expect(selected == 0)
+}
+
+@MainActor
+@Test func namedBrowserProfileRestoresItsOwnWebKitStore() throws {
+    let profile = BrowserProfile(name: "Work")
+    let browser = BrowserSession(profile: profile)
+    let page = try #require(URL(string: "https://example.com"))
+    browser.restoreAddress(page)
+    let data = try JSONEncoder().encode(SavedTab(Surface(content: .browser(browser))))
+    let saved = try JSONDecoder().decode(SavedTab.self, from: data)
+    let restored = try #require(saved.restore { _, _ in Surface(content: .browser(BrowserSession())) })
+
+    guard case .browser(let result) = restored.content else {
+        Issue.record("Expected a browser tab.")
+        return
+    }
+    #expect(result.profile == profile)
+    #expect(result.url == page)
+    #expect(result.view.configuration.websiteDataStore.identifier == profile.id)
+    #expect(BrowserSession().view.configuration.websiteDataStore.identifier != profile.id)
+}
+
+@MainActor
+@Test func browserHistoryRestoresBackAndForwardAroundCurrentPage() throws {
+    let first = try #require(URL(string: "https://example.com/first"))
+    let second = try #require(URL(string: "https://example.com/second"))
+    let third = try #require(URL(string: "https://example.com/third"))
+    let profile = BrowserProfile(name: "History")
+    let browser = BrowserSession(profile: profile)
+    browser.restoreHistory(BrowserHistory(entries: [first, second, third], index: 1))
+    let bytes = try JSONEncoder().encode(SavedTab(Surface(content: .browser(browser))))
+    let saved = try JSONDecoder().decode(SavedTab.self, from: bytes)
+    let restored = try #require(saved.restore { _, _ in Surface(content: .browser(BrowserSession())) })
+    guard case .browser(let session) = restored.content else {
+        Issue.record("Expected a browser tab.")
+        return
+    }
+    #expect(session.url == second)
+    #expect(session.canGoBack && session.canGoForward)
+    #expect(session.profile == profile)
+    #expect(session.view.url == nil)
+}
+
+@Test func portFieldsOnlyIncludeReachableLoopbackListeners() {
+    #expect(WorkspacePorts.parse("p42\nn*:3000\nn127.0.0.1:9000\nn[::1]:3000\nn10.1.1.1:8000\nn[::]:bad\n") == [3000, 9000])
+}
+
+@Test func bookmarkImportKeepsWebLinksAndSkipsDuplicatesAndScripts() throws {
+    let html = """
+    <!DOCTYPE NETSCAPE-Bookmark-file-1>
+    <DL><p>
+      <DT><A HREF="https://example.com">Example &amp; Docs</A>
+      <DT><A HREF="javascript:alert(1)">Script</A>
+      <DT><A HREF="https://example.com">Duplicate</A>
+    </DL><p>
+    """
+    let items = try BrowserBookmark.parseHTML(Data(html.utf8))
+    #expect(items.map(\.title) == ["Example & Docs"])
+}
+
+@MainActor
+@Test func markdownKeepsHeadingsListsAndCodeBlocks() async {
+    let blocks = await MarkdownPreview.parse("# Readme\n\n- Item\n\n```swift\nlet total = 1\n```")
+    #expect(blocks.count == 3)
+    #expect(blocks.first?.kind == .header(level: 1))
+    #expect(blocks.dropFirst().first?.listMarker == "•")
+    #expect(blocks.last?.kind == .codeBlock(languageHint: "swift"))
+}
+
+@MainActor
+@Test func movingAWorkspaceKeepsItsTabsAndRestoresOnlyInDestinationWindow() throws {
+    let suite = "app.omux.tests.windows.\(UUID().uuidString)"
+    let preferences = try #require(UserDefaults(suiteName: suite))
+    defer { preferences.removePersistentDomain(forName: suite) }
+    let sourceID = UUID()
+    let destinationID = UUID()
+    let folder = FileManager.default.temporaryDirectory
+
+    func save(_ names: [String], for windowID: UUID) throws {
+        let workspaces = names.map { name in
+            let browser = Surface(content: .browser(BrowserSession()))
+            let workspace = Workspace(id: UUID(), folder: folder, tree: .leaf(Pane(browser)))
+            workspace.name = name
+            return SavedWorkspace(workspace)
+        }
+        let session = SavedSession(workspaces: workspaces, selectedIndex: 0, windowsVisible: true, filesVisible: false,
+                                   closedTerminals: nil, closedWorkspaces: nil, collapsedGroups: nil, pinnedGroups: nil)
+        preferences.set(try JSONEncoder().encode(session), forKey: "WorkspaceLayout.window.\(windowID.uuidString)")
+    }
+
+    try save(["Move me", "Keep here"], for: sourceID)
+    try save(["Other window"], for: destinationID)
+    let windows = WorkspaceWindows(preferences: preferences)
+    let source = windows.model(for: sourceID)
+    let destination = windows.model(for: destinationID)
+    let moving = source.active
+    let tabID = moving.focusedPane.active.id
+    source.moveWorkspace(moving, to: destination)
+
+    #expect(source.workspaces.map(\.title) == ["Keep here"])
+    #expect(destination.active === moving)
+    #expect(destination.active.focusedPane.active.id == tabID)
+    #expect(source.sessions === destination.sessions)
+    let restored = WorkspaceWindows(preferences: preferences)
+    #expect(restored.model(for: sourceID).workspaces.map(\.title) == ["Keep here"])
+    #expect(restored.model(for: destinationID).workspaces.map(\.title) == ["Other window", "Move me"])
+    windows.shutdown()
+    restored.shutdown()
+}
+
+@MainActor
+@Test func sshLaunchKeepsDestinationSeparateFromOptions() throws {
+    let connection = WorkspaceConnection.ssh(destination: "dev@lab.example", port: 2222)
+    let command = try #require(connection.command)
+    #expect(command.executable == "/usr/bin/ssh")
+    #expect(Array(command.arguments.suffix(4)) == ["-p", "2222", "--", "dev@lab.example"])
+    #expect(WorkspaceConnection.ssh(destination: "-oProxyCommand=bad", port: nil).command == nil)
+    #expect(WorkspaceConnection.ssh(destination: "user@host; hi", port: nil).command == nil)
+    #expect(WorkspaceConnection.ssh(destination: "host", port: 0).command == nil)
+}
+
+@MainActor
+@Test func localControlRoundTripUsesPrivateUnixSocket() async throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appending(path: "omux-(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
+    let host = LocalControlHost(directory: directory) { command in
+        LocalCommandReply(error: command.value)
+    }
+    defer {
+        host.stop()
+        try? FileManager.default.removeItem(at: directory)
+    }
+    try host.start()
+    for _ in 0..<100 {
+        if host.isReady || host.failure != nil { break }
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    if let failure = host.failure { throw failure }
+    try #require(host.isReady)
+    let reply = try await LocalControlHost.request(LocalCommand(.open, value: "received"), directory: directory)
+    #expect(reply.error == "received")
+}
+
+@MainActor
+@Test func localEventStreamReportsLifecycleAndOmitsTerminalBytes() async throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appending(path: "omux-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
+    let events = AsyncStream.makeStream(of: TerminalEvent.self)
+    var subscribed = false
+    let host = LocalControlHost(directory: directory, events: {
+        subscribed = true
+        return events.stream
+    }) { _ in LocalCommandReply() }
+    defer {
+        events.continuation.finish()
+        host.stop()
+        try? FileManager.default.removeItem(at: directory)
+    }
+    try host.start()
+    for _ in 0..<100 {
+        if host.isReady || host.failure != nil { break }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    try #require(host.isReady)
+    let client = Task<TerminalEvent?, any Error> { @MainActor in
+        for try await event in LocalControlHost.eventStream(directory: directory) { return event }
+        return nil
+    }
+    let deadline = Task { @MainActor in
+        do { try await Task.sleep(for: .seconds(3)) } catch { return }
+        client.cancel()
+    }
+    defer { deadline.cancel(); client.cancel() }
+    for _ in 0..<100 {
+        if subscribed { break }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    try #require(subscribed)
+    let hub = SessionHub()
+    let stream = hub.events()
+    var iterator = stream.makeAsyncIterator()
+    let terminal = TerminalSessionInfo(id: UUID(), workspaceID: UUID(), title: "test", directory: "/tmp",
+                                       columns: 80, rows: 24, isRunning: true)
+    hub.register(terminal, screen: { [] }, write: { _ in })
+    _ = await iterator.next()
+    hub.output(Data("private terminal output".utf8), from: terminal.id)
+    events.continuation.yield(try #require(await iterator.next()))
+    hub.unregister(terminal.id)
+    events.continuation.yield(try #require(await iterator.next()))
+    let event = try await client.value
+    #expect(event?.kind == .closed)
+    #expect(event?.session.id == terminal.id)
+    #expect(event?.bytes == nil)
+}
+
+@MainActor
+@Test func explorerCreatesAndSavesWithoutOverwritingExternalEdits() throws {
+    let root = FileManager.default.temporaryDirectory
+        .appending(path: "omux-files-\(UUID().uuidString)", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let folder = try FileItem.create(in: root, name: "Sources", isFolder: true)
+    let file = try FileItem.create(in: folder, name: "main.swift", isFolder: false)
+    #expect(try FileItem.children(of: root, showHidden: false).map(\.name) == ["Sources"])
+    #expect(throws: FileFailure.exists) { _ = try FileItem.create(in: folder, name: "main.swift", isFolder: false) }
+    #expect(throws: FileFailure.invalidName) { _ = try FileItem.create(in: root, name: "../outside", isFolder: false) }
+
+    let doc = try FileDocument(url: file)
+    doc.text = "print(\"hello\")"
+    try doc.save()
+    #expect(try String(contentsOf: file, encoding: .utf8) == doc.text)
+    doc.text = "Unsaved"
+    try Data("External edit".utf8).write(to: file)
+    #expect(throws: FileFailure.changedOnDisk) { try doc.save() }
+    #expect(doc.hasEdits)
+}
+
+@Test func browserDistinguishesGoogleSearchesAndLocalURLs() {
+    #expect(BrowserSession.destination(for: "localhost:3000/status")?.absoluteString == "http://localhost:3000/status")
+    #expect(BrowserSession.destination(for: "http://127.0.0.1:8080")?.host() == "127.0.0.1")
+    #expect(BrowserSession.destination(for: "example.com")?.scheme == "https")
+    let result = BrowserSession.destination(for: "Swift & WebKit").flatMap {
+        URLComponents(url: $0, resolvingAgainstBaseURL: false)
+    }
+    #expect(result?.host == "www.google.com")
+    #expect(result?.queryItems?.first?.value == "Swift & WebKit")
+    #expect(BrowserSession.destination(for: "  ") == nil)
+}
+
+@MainActor
+@Test func savedLayoutSkipsMissingFilesWithoutShiftingSelection() throws {
+    let folder = FileManager.default.temporaryDirectory
+    let oldDirectory = folder.appending(path: "project", directoryHint: .isDirectory)
+    let page = try #require(URL(string: "https://example.com/project"))
+    let saved = SavedPaneTree.split(
+        .right,
+        .pane(tabs: [.terminal(oldDirectory)], selectedIndex: 0),
+        .pane(tabs: [.file(folder.appending(path: UUID().uuidString)), .browser(nil), .browser(page)],
+              selectedIndex: 2)
+    )
+    let decoded = try JSONDecoder().decode(SavedPaneTree.self, from: JSONEncoder().encode(saved))
+    var terminalFolders: [URL] = []
+    let tree = decoded.restore(terminal: { folder, _ in
+        terminalFolders.append(folder)
+        return Surface(content: .browser(BrowserSession()))
+    }, workspaceFolder: folder)
+
+    #expect(terminalFolders == [oldDirectory])
+    #expect(tree.panes.count == 2)
+    let browserPane = try #require(tree.panes.last)
+    #expect(browserPane.tabs.count == 2)
+    if case .browser(let browser) = browserPane.active.content {
+        #expect(browser.url == page)
+        #expect(browser.view.url == nil)
+    } else {
+        Issue.record("The previously selected browser tab should be active after restoring the split.")
+    }
+}
+
+@MainActor
+@Test func findsGitBranchFromLinkedWorktreeSubdirectory() throws {
+    let root = FileManager.default.temporaryDirectory
+        .appending(path: "omux-git-\(UUID().uuidString)", directoryHint: .isDirectory)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let worktree = root.appending(path: "worktree", directoryHint: .isDirectory)
+    let nested = worktree.appending(path: "Sources", directoryHint: .isDirectory)
+    let gitDirectory = root.appending(path: "linked", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: gitDirectory, withIntermediateDirectories: true)
+    try Data("gitdir: ../linked\n".utf8).write(to: worktree.appending(path: ".git"))
+    try Data("ref: refs/heads/feature/toolbar\n".utf8).write(to: gitDirectory.appending(path: "HEAD"))
+
+    #expect(GitWorktree.branch(in: nested) == "feature/toolbar")
+}
+
+@MainActor
+@Test func reopensTheSameLiveShellAndRestoresItsScreen() async throws {
+    let folder = FileManager.default.temporaryDirectory
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent()
+    let helper = root.appending(path: ".build/debug/omux-pty")
+    let firstHub = SessionHub()
+    let first = TerminalSession(directory: folder, workspaceID: UUID(), hub: firstHub, keepAlive: true, helper: helper)
+    defer { first.detach() }
+    let host = try #require(first.persistence)
+    defer { host.stop() }
+    if case .terminal(let directory) = SavedTab(Surface(content: .terminal(first)), retainShells: false) {
+        #expect(directory == folder)
+    } else {
+        Issue.record("A workspace template should start a fresh shell.")
+    }
+
+    for _ in 0..<150 {
+        if host.shellPID != nil, firstHub.snapshot(for: first.id)?.lines.contains(where: { !$0.isEmpty }) == true {
+            break
+        }
+        try await Task.sleep(for: .milliseconds(30))
+    }
+    let pid = try #require(host.shellPID)
+    try firstHub.send(Data("printf '\\nOMUX_BEFORE_REOPEN\\n'; read answer; printf '\\nOMUX_AFTER_REOPEN=%s\\n' \"$answer\"\r".utf8),
+                      to: first.id)
+    try #require(await waitForScreen(firstHub, first.id, containing: "OMUX_BEFORE_REOPEN"))
+    let encoded = try JSONEncoder().encode(SavedTerminal(first))
+    first.detach()
+    #expect(firstHub.sessions.isEmpty)
+
+    let saved = try JSONDecoder().decode(SavedTerminal.self, from: encoded)
+    let secondHub = SessionHub()
+    let reopened = TerminalSession(directory: folder, workspaceID: UUID(), hub: secondHub,
+                                   saved: saved, keepAlive: true, helper: helper)
+    defer { reopened.close() }
+    #expect(reopened.id == first.id)
+    try #require(await waitForScreen(secondHub, reopened.id, containing: "OMUX_BEFORE_REOPEN"))
+    #expect(reopened.persistence?.shellPID == pid)
+    try secondHub.send(Data("confirmed\r".utf8), to: reopened.id)
+    #expect(await waitForScreen(secondHub, reopened.id, containing: "OMUX_AFTER_REOPEN=confirmed"))
+}
