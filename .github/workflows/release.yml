@@ -11,7 +11,7 @@ jobs:
   macos:
     name: macOS Apple Silicon package
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 50
     permissions:
       contents: read
       id-token: write
@@ -20,12 +20,83 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Build, verify, and package
+      - name: Import Developer ID Application certificate
+        shell: bash
+        env:
+          MACOS_DEVELOPER_ID_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
+          MACOS_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
+        run: |
+          : "${MACOS_DEVELOPER_ID_P12_BASE64:?Configure the Developer ID Application certificate secret}"
+          : "${MACOS_DEVELOPER_ID_P12_PASSWORD:?Configure the Developer ID certificate password secret}"
+          umask 077
+          certificate="$(mktemp "$RUNNER_TEMP/omux-certificate.XXXXXX")"
+          trap 'rm -f "$certificate"' EXIT
+          printf '%s' "$MACOS_DEVELOPER_ID_P12_BASE64" | base64 --decode > "$certificate"
+
+          keychain="$RUNNER_TEMP/omux-release-signing.keychain-db"
+          keychain_password="$(openssl rand -hex 32)"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$certificate" -k "$keychain" -f pkcs12 \
+            -P "$MACOS_DEVELOPER_ID_P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain"
+
+          identity="$(security find-identity -v -p codesigning "$keychain" |
+            awk '/"Developer ID Application: / {print $2}')"
+          if [[ ! "$identity" =~ ^[[:xdigit:]]{40}$ ]]; then
+            echo "The certificate must contain one valid Developer ID Application identity." >&2
+            exit 1
+          fi
+          security list-keychains -d user -s "$keychain"
+          printf 'OMUX_CODESIGN_IDENTITY=%s\n' "$identity" >> "$GITHUB_ENV"
+      - name: Build and verify the signed app
         run: |
           # The original preview shipped with build number 1.
           OMUX_VERSION="${GITHUB_REF_NAME#v}" OMUX_BUILD_NUMBER="$((GITHUB_RUN_NUMBER + 1))" ./scripts/build-app.sh release
           codesign --verify --deep --strict dist/omux.app
           test "$(lipo -archs dist/omux.app/Contents/MacOS/omux)" = arm64
+      - name: Remove signing keychain
+        if: always()
+        run: |
+          keychain="$RUNNER_TEMP/omux-release-signing.keychain-db"
+          if [[ -f "$keychain" ]]; then
+            security delete-keychain "$keychain"
+          fi
+      - name: Notarize, staple, and package the app
+        shell: bash
+        env:
+          MACOS_NOTARY_KEY_BASE64: ${{ secrets.MACOS_NOTARY_KEY_BASE64 }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.MACOS_NOTARY_ISSUER_ID }}
+        run: |
+          : "${MACOS_NOTARY_KEY_BASE64:?Configure the App Store Connect team API key secret}"
+          : "${MACOS_NOTARY_KEY_ID:?Configure the App Store Connect key ID secret}"
+          : "${MACOS_NOTARY_ISSUER_ID:?Configure the App Store Connect issuer ID secret}"
+          umask 077
+          temporary="$(mktemp -d "$RUNNER_TEMP/omux-notary.XXXXXX")"
+          trap 'rm -rf "$temporary"' EXIT
+          key="$temporary/AuthKey.p8"
+          printf '%s' "$MACOS_NOTARY_KEY_BASE64" | base64 --decode > "$key"
+          auth=(--key "$key" --key-id "$MACOS_NOTARY_KEY_ID" --issuer "$MACOS_NOTARY_ISSUER_ID")
+
+          ditto -c -k --keepParent dist/omux.app "$temporary/submit.zip"
+          result="$temporary/submission.json"
+          if ! xcrun notarytool submit "$temporary/submit.zip" "${auth[@]}" \
+            --wait --timeout 20m --output-format json > "$result"; then
+            cat "$result" >&2
+            exit 1
+          fi
+          if [[ "$(plutil -extract status raw -o - "$result")" != Accepted ]]; then
+            cat "$result" >&2
+            request_id="$(plutil -extract id raw -o - "$result")"
+            xcrun notarytool log "$request_id" "${auth[@]}" >&2
+            exit 1
+          fi
+
+          xcrun stapler staple dist/omux.app
+          xcrun stapler validate dist/omux.app
+          spctl --assess --type execute --verbose=2 dist/omux.app
           ditto -c -k --keepParent dist/omux.app omux-macos-arm64.zip
           cp .build/checkouts/SwiftTerm/LICENSE SwiftTerm-LICENSE.txt
           cp .build/checkouts/Sparkle/LICENSE Sparkle-LICENSE.txt
@@ -103,4 +174,4 @@ jobs:
           sha256sum omux-macos-arm64.zip omux-android-debug.apk > SHA256SUMS.txt
           gh release create "$TAG" omux-macos-arm64.zip omux-android-debug.apk SHA256SUMS.txt LICENSE SwiftTerm-LICENSE.txt Sparkle-LICENSE.txt \
             --verify-tag --draft --prerelease --title "Omux ${TAG#v} preview" --generate-notes \
-            --notes "The macOS Apple Silicon ZIP uses an ad-hoc signature and is not notarized. The Android APK uses a debug signature."
+            --notes "The macOS Apple Silicon ZIP contains a Developer ID-signed and notarized app. The Android APK uses a debug signature."

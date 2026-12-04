@@ -4,6 +4,21 @@ Users need one initial install of a build with the updater. Earlier versions can
 
 ## macOS
 
+Tagging a release runs the [release workflow](../.github/workflows/release.yml).
+Add these repository secrets in GitHub Actions before pushing a release tag.
+
+| Secret | Value |
+| --- | --- |
+| `MACOS_DEVELOPER_ID_P12_BASE64` | Base64-encoded `.p12` export of the Developer ID Application certificate and private key |
+| `MACOS_DEVELOPER_ID_P12_PASSWORD` | Password for that `.p12` export |
+| `MACOS_NOTARY_KEY_BASE64` | Base64-encoded `.p8` App Store Connect team API key with access to notarization |
+| `MACOS_NOTARY_KEY_ID` | ID of the API key |
+| `MACOS_NOTARY_ISSUER_ID` | Issuer ID for the App Store Connect team |
+
+The release job signs the app with hardened runtime, waits for Apple to accept it,
+and staples and validates the ticket before creating the final ZIP. Test the draft
+download on a clean Mac before publishing. [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
+
 Use Sparkle’s release tools to create and back up a dedicated EdDSA update key. Set `OMUX_UPDATE_PUBLIC_KEY` to the exported public key and `OMUX_UPDATE_FEED_URL` to the permanent HTTPS URL of the Sparkle appcast. Keep the private key in the release signing environment. Never commit it or attach it to a release.
 
 For public distribution, sign with a consistent Apple Developer ID Application identity and complete Apple notarization. The build script accepts the Apple signing identity and the Sparkle settings.
