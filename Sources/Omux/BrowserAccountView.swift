@@ -22,7 +22,7 @@ struct BrowserAccountView: View {
             switch account.phase {
             case .signedInLocally:
                 Label("Local session", systemImage: "person.crop.circle.badge.checkmark")
-                Text("Signed in on this Mac until you sign out or quit omux.")
+                Text("You’ll stay signed in on this Mac until you sign out.")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("Sign Out") { Task { await account.signOut() } }
             case .signedIn:

@@ -619,12 +619,12 @@ struct WorkspaceView: View {
             if !workspace.listeningPorts.isEmpty || !model.mobileAccess.previewPorts.isEmpty {
                 Menu {
                     ForEach(model.mobileAccess.previewPorts.sorted(), id: \.self) { port in
-                        Button("Stop sharing port \(port)") { model.mobileAccess.stopPreview(port) }
+                        Button("Stop sharing port \(String(port))") { model.mobileAccess.stopPreview(port) }
                     }
                     ForEach(workspace.listeningPorts, id: \.self) { port in
-                        Button("Open localhost:\(port)") { model.openLocalPort(port, in: workspace) }
+                        Button("Open localhost:\(String(port))") { model.openLocalPort(port, in: workspace) }
                         if !model.mobileAccess.previewPorts.contains(port) {
-                            Button("Share port \(port) with paired phones") { model.mobileAccess.sharePreview(port) }
+                            Button("Share port \(String(port)) with paired phones") { model.mobileAccess.sharePreview(port) }
                                 .disabled(model.mobileAccess.port == nil)
                         }
                     }

@@ -91,7 +91,7 @@ Use `omuxctl browser list` to find tab IDs. Local web apps can be tested with th
 
 ## Browser sign-in
 
-For a local session, open **Account** and select **Sign In Locally with Chrome**. Approve the request on the local page. The session ends when you sign out or quit omux.
+For a local session, open **Account** and select **Sign In Locally with Chrome**. Approve the request on the local page. Omux remembers your approval when you reopen the app. Choose **Sign Out** to end the local session.
 
 Open **Account** in the omux toolbar and select **Sign In with Omnix**. Finish with Google in Chrome and allow Chrome to reopen omux. omux exchanges the authorization code with Supabase and stores the account session in macOS Keychain.
 

@@ -243,15 +243,19 @@ private func waitForScreen(_ hub: SessionHub, _ id: UUID, containing marker: Str
 }
 
 @MainActor
-@Test func localControlRoundTripUsesPrivateUnixSocket() async throws {
+@Test(arguments: [false, true]) func localControlRoundTripUsesPrivateUnixSocket(preexistingDirectory: Bool) async throws {
     let directory = FileManager.default.temporaryDirectory
-        .appending(path: "omux-(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
+        .appending(path: "omux-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
     let host = LocalControlHost(directory: directory) { command in
         LocalCommandReply(error: command.value)
     }
     defer {
         host.stop()
         try? FileManager.default.removeItem(at: directory)
+    }
+    if preexistingDirectory {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
     }
     try host.start()
     for _ in 0..<100 {
@@ -262,6 +266,27 @@ private func waitForScreen(_ hub: SessionHub, _ id: UUID, containing marker: Str
     try #require(host.isReady)
     let reply = try await LocalControlHost.request(LocalCommand(.open, value: "received"), directory: directory)
     #expect(reply.error == "received")
+}
+
+@MainActor
+@Test func localControlRejectsInsecureExistingDirectories() throws {
+    let directory = FileManager.default.temporaryDirectory
+        .appending(path: "omux-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
+    let link = directory.appendingPathExtension("link")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                            attributes: [.posixPermissions: 0o755])
+    defer {
+        try? FileManager.default.removeItem(at: link)
+        try? FileManager.default.removeItem(at: directory)
+    }
+    #expect(throws: LocalControlError.self) {
+        try LocalControlHost(directory: directory) { _ in LocalCommandReply() }.start()
+    }
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: directory)
+    #expect(throws: LocalControlError.self) {
+        try LocalControlHost(directory: link) { _ in LocalCommandReply() }.start()
+    }
 }
 
 @MainActor

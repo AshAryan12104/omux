@@ -185,7 +185,7 @@ private struct WorkspaceCommands: Commands {
                 .disabled(model.activeBrowser?.url == nil)
             Menu("Browser") {
                 Button("Reload from Origin") { model.activeBrowser?.reloadFromOrigin() }
-                    .keyboardShortcut("r", modifiers: [.command, .shift])
+                    .keyboardShortcut("r", modifiers: [.command, .option, .shift])
                 Divider()
                 Button("Zoom In") { model.activeBrowser?.zoom(by: 1.2) }.keyboardShortcut("+")
                 Button("Zoom Out") { model.activeBrowser?.zoom(by: 1 / 1.2) }.keyboardShortcut("-")

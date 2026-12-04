@@ -5,6 +5,45 @@ import Testing
 @testable import Omux
 
 @MainActor
+@Test func approvedLocalSignInSurvivesRelaunchUntilExplicitSignOut() async throws {
+    let suite = "omux.test.local-account.\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    var keychainReads = 0
+    let access = BrowserAccount.SessionAccess(read: { _, _ in
+        keychainReads += 1
+        return nil
+    })
+    let account = BrowserAccount(defaults: defaults, sessionAccess: access)
+    var approvalURL: URL?
+    await account.startLocalSignIn { page in
+        let html = try String(contentsOf: page, encoding: .utf8)
+        let link = try #require(html.split(separator: "\"").first { $0.contains("://local-session/approve/") })
+        approvalURL = URL(string: String(link))
+    }
+    #expect(account.phase == .waitingForLocalChrome)
+    let beforeApproval = BrowserAccount(defaults: defaults, sessionAccess: access)
+    await beforeApproval.restore()
+    #expect(beforeApproval.phase == .signedOut)
+    await account.handleCallback(try #require(approvalURL))
+    #expect(account.phase == .signedInLocally)
+
+    let reopenedDefaults = try #require(UserDefaults(suiteName: suite))
+    let reopened = BrowserAccount(defaults: reopenedDefaults, sessionAccess: access)
+    await reopened.restore()
+    #expect(reopened.phase == .signedInLocally)
+    #expect(reopened.identity == nil)
+    await #expect(throws: BrowserAuthError.self) { try await reopened.validSession() }
+    #expect(keychainReads == 1)
+
+    await reopened.signOut()
+    let afterSignOut = BrowserAccount(defaults: defaults, sessionAccess: access)
+    await afterSignOut.restore()
+    #expect(afterSignOut.phase == .signedOut)
+    #expect(keychainReads == 2)
+}
+
+@MainActor
 @Test func desktopAccountKeepsTheSavedRefreshTokenRecoverable() async throws {
     let suite = "omux.test.account.\(UUID())"
     let defaults = try #require(UserDefaults(suiteName: suite))

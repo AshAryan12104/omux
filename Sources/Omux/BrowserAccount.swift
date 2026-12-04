@@ -43,6 +43,7 @@ final class BrowserAccount {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let sessionAccess: SessionAccess
     private static let projectKey = "SupabaseProject.v1"
+    private static let localApprovalKey = "LocalAccountApproved.v1"
 
     init(defaults: UserDefaults = .standard, sessionAccess: SessionAccess = .init()) {
         self.defaults = defaults
@@ -69,7 +70,12 @@ final class BrowserAccount {
     }
 
     func restore(allowInteraction: Bool = false) async {
-        guard phase == .signedOut, let project else { return }
+        guard phase == .signedOut else { return }
+        if defaults.bool(forKey: Self.localApprovalKey) {
+            phase = .signedInLocally
+            return
+        }
+        guard let project else { return }
         // Once a quiet lookup finds a protected session, wait for the user to unlock it.
         guard allowInteraction || !needsKeychainAccess else { return }
         phase = .checking
@@ -181,12 +187,8 @@ final class BrowserAccount {
         }
     }
 
-    func startLocalSignIn() async {
+    func startLocalSignIn(openPage: (URL) async throws -> Void = BrowserAccount.openLocalPage) async {
         guard phase == .signedOut else { return }
-        guard let chrome = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") else {
-            message = BrowserAuthError.chromeMissing.localizedDescription
-            return
-        }
         let attempt: LocalBrowserSignIn
         do {
             attempt = try LocalBrowserSignIn()
@@ -204,13 +206,19 @@ final class BrowserAccount {
             self.message = "Sign-in timed out. Start again when you’re ready."
         }
         do {
-            // Chrome receives a private local file and returns to omux through its URL scheme.
-            _ = try await NSWorkspace.shared.open([attempt.page], withApplicationAt: chrome, configuration: .init())
+            try await openPage(attempt.page)
         } catch {
             guard pendingLocal?.callback == attempt.callback else { return }
             cancelSignIn()
-            message = "Couldn’t open the local sign-in page in Chrome."
+            message = (error as? BrowserAuthError)?.localizedDescription ?? "Couldn’t open the local sign-in page in Chrome."
         }
+    }
+
+    private static func openLocalPage(_ page: URL) async throws {
+        guard let chrome = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") else {
+            throw BrowserAuthError.chromeMissing
+        }
+        _ = try await NSWorkspace.shared.open([page], withApplicationAt: chrome, configuration: .init())
     }
 
     func cancelSignIn() {
@@ -222,6 +230,10 @@ final class BrowserAccount {
     func handleCallback(_ url: URL) async {
         if phase == .waitingForLocalChrome, let pendingLocal, pendingLocal.accepts(url) {
             clearPending()
+            // The local approval carries no Omnix identity or credentials.
+            defaults.set(true, forKey: Self.localApprovalKey)
+            canRetrySession = false
+            needsKeychainAccess = false
             phase = .signedInLocally
             message = nil
             return
@@ -255,6 +267,7 @@ final class BrowserAccount {
 
     func signOut() async {
         if phase == .signedInLocally {
+            defaults.removeObject(forKey: Self.localApprovalKey)
             phase = .signedOut
             message = nil
             return
