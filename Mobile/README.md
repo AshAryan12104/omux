@@ -15,7 +15,7 @@ If Xcode requires a different bundle identifier for your team, check the project
 
 ## Simulator build
 
-Run from the repository root with Xcode's iOS Simulator SDK installed. This is the command used by CI.
+Run from the repository root with Xcode's iOS Simulator SDK installed.
 
 ```sh
 xcodebuild -project Mobile/OmuxMobile.xcodeproj -scheme OmuxMobile \
