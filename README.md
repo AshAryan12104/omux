@@ -32,11 +32,11 @@ See the [macOS editor and Files panel](docs/user-guide.md#desktop-controls) in t
 
 | Platform | Download or build | Requirements |
 | --- | --- | --- |
-| macOS | [Download the preview ZIP](https://github.com/bibek200620/omux/releases/tag/v0.1.0) or build below | macOS 14+. The preview ZIP is Apple Silicon. |
-| Android | [Download the debug APK](https://github.com/bibek200620/omux/releases/tag/v0.1.0) or [build from source](Android/README.md) | Android 8.0+ |
+| macOS | [Download the preview ZIP](https://github.com/bibek200620/omux/releases) or build below | macOS 14+. The preview ZIP is Apple Silicon. |
+| Android | [Download the debug APK](https://github.com/bibek200620/omux/releases) or [build from source](Android/README.md) | Android 8.0+ |
 | iPhone | [Build and run the Xcode project](Mobile/README.md) | iOS 17+, compatible Xcode, and device signing |
 
-The Mac preview uses ad-hoc signing and is not notarized. The APK uses a debug signature. [Release notes and checksums](https://github.com/bibek200620/omux/releases/tag/v0.1.0)
+The Mac preview uses ad-hoc signing and is not notarized. The APK uses a debug signature. [Release notes and checksums](https://github.com/bibek200620/omux/releases)
 
 Update-enabled builds offer **Omux → Check for Updates** on Mac and **Account → Check for updates** on Android. See which packages receive updates and how to publish them. [In-app updates](docs/app-updates.md)
 

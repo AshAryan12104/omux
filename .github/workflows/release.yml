@@ -22,7 +22,8 @@ jobs:
           persist-credentials: false
       - name: Build, verify, and package
         run: |
-          ./scripts/build-app.sh release
+          # The original preview shipped with build number 1.
+          OMUX_VERSION="${GITHUB_REF_NAME#v}" OMUX_BUILD_NUMBER="$((GITHUB_RUN_NUMBER + 1))" ./scripts/build-app.sh release
           codesign --verify --deep --strict dist/omux.app
           test "$(lipo -archs dist/omux.app/Contents/MacOS/omux)" = arm64
           ditto -c -k --keepParent dist/omux.app omux-macos-arm64.zip
@@ -61,7 +62,9 @@ jobs:
           java-version: "17"
       - name: Build APK
         working-directory: Android
-        run: ./gradlew :app:assembleDebug
+        run: >
+          ./gradlew :app:testDebugUnitTest :app:assembleDebug
+          "-PomuxVersionName=${GITHUB_REF_NAME#v}" "-PomuxVersionCode=$((GITHUB_RUN_NUMBER + 1))"
       - name: Package and verify APK
         run: |
           cp Android/app/build/outputs/apk/debug/app-debug.apk omux-android-debug.apk

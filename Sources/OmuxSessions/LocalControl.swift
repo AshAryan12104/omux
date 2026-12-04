@@ -113,8 +113,9 @@ public final class LocalControlHost {
     public func start() throws {
         guard listener == nil else { return }
         failure = nil
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
-                                                attributes: [.posixPermissions: 0o700])
+        guard mkdir(directory.path, 0o700) == 0 || errno == EEXIST else {
+            throw LocalControlError.unsafeDirectory
+        }
         var info = stat()
         guard lstat(directory.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
               info.st_uid == getuid(), info.st_mode & 0o077 == 0 else { throw LocalControlError.unsafeDirectory }
