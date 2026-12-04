@@ -26,7 +26,7 @@ Keep a shell, the browser preview it serves, and the files you’re editing in o
 
 ![Omux on macOS with the Acme API running in a terminal beside its response in the built-in browser](docs/screenshots/macos-workspace.jpg)
 
-See the [macOS editor and Files panel](docs/user-guide.md#desktop-controls) in the user guide.
+See the [macOS editor and Files panel](docs/user-guide.md#desktop-controls) in the user guide. Recreating the documentation images? Use the [repeatable screenshot demo](docs/screenshot-demo.md).
 
 ## Get started
 
