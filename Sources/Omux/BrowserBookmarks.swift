@@ -10,14 +10,17 @@ nonisolated struct BrowserBookmark: Codable, Identifiable, Sendable {
         let xml = try XMLDocument(data: data, options: [.documentTidyHTML, .nodeLoadExternalEntitiesNever])
         let links = try xml.nodes(forXPath: "//a[@href]")
         var found: Set<URL> = []
-        return links.prefix(2_000).compactMap { node in
+        var bookmarks: [BrowserBookmark] = []
+        for node in links {
             guard let element = node as? XMLElement,
                   let href = element.attribute(forName: "href")?.stringValue,
                   let url = URL(string: href), ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
-                  url.host != nil, url.user == nil, url.password == nil, found.insert(url).inserted else { return nil }
+                  url.host != nil, url.user == nil, url.password == nil, found.insert(url).inserted else { continue }
             let label = element.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            return BrowserBookmark(url: url, title: label.isEmpty ? url.host ?? href : String(label.prefix(160)))
+            bookmarks.append(BrowserBookmark(url: url, title: label.isEmpty ? url.host ?? href : String(label.prefix(160))))
+            if bookmarks.count == 2_000 { break }
         }
+        return bookmarks
     }
 }
 
