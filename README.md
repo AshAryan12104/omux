@@ -36,7 +36,7 @@ See the [macOS editor and Files panel](docs/user-guide.md#desktop-controls) in t
 | Android | [Download the debug APK](https://github.com/bibek200620/omux/releases) or [build from source](Android/README.md) | Android 8.0+ |
 | iPhone | [Build and run the Xcode project](Mobile/README.md) | iOS 17+, compatible Xcode, and device signing |
 
-The Mac preview uses ad-hoc signing and is not notarized. The APK uses a debug signature. [Release notes and checksums](https://github.com/bibek200620/omux/releases)
+The 0.1.0 and 0.1.1 Mac downloads use ad-hoc signing and were released without notarization. The APK uses a debug signature. [Release notes and checksums](https://github.com/bibek200620/omux/releases)
 
 Update-enabled builds offer **Omux → Check for Updates** on Mac and **Account → Check for updates** on Android. See which packages receive updates and how to publish them. [In-app updates](docs/app-updates.md)
 
@@ -124,7 +124,7 @@ flowchart LR
 | [Security regressions](.github/workflows/security-regressions.yml) | Pull requests, pushes to `main`, or manual run | Account-isolation SQL tests against disposable PostgreSQL |
 | [Dependency review](.github/workflows/dependency-review.yml) | Pull requests | Blocks new dependencies with moderate or higher known vulnerabilities |
 | [CodeQL](.github/workflows/codeql.yml) | Pushes to `main`, weekly, or manual run | Swift and Java/Kotlin code scanning |
-| [Package preview release](.github/workflows/release.yml) | A pushed `v*` tag | Apple Silicon ZIP, Android debug APK, with provenance attestations and checksums on a draft prerelease |
+| [Package preview release](.github/workflows/release.yml) | A pushed `v*` tag | Notarized Apple Silicon ZIP and Android debug APK, with provenance attestations and checksums on a draft prerelease |
 
 Verify a downloaded package with `gh attestation verify <file> --repo bibek200620/omux`. The attestation records GitHub Actions build provenance. macOS notarization and Android release signing are separate checks.
 
