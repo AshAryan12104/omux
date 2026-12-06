@@ -1,0 +1,84 @@
+name: Thank contributors
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: contributor-thanks-main
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  refresh:
+    name: Refresh the README contributor table
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Test contributor counting
+        run: python3 -B -m unittest discover -s scripts -p test_update_contributors.py
+
+      - name: Generate the contributor table
+        id: table
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXCLUDED_GITHUB_USER_ID: '360798412' # bibek200620
+        run: |
+          gh api --paginate --slurp \
+            "repos/${GITHUB_REPOSITORY}/pulls?state=closed&base=main&per_page=100" \
+            > "$RUNNER_TEMP/contributor-pull-requests.json"
+          python3 scripts/update_contributors.py "$RUNNER_TEMP/contributor-pull-requests.json" \
+            README.md --exclude-user-id "$EXCLUDED_GITHUB_USER_ID"
+          if ! git diff --quiet -- README.md; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check the publishing configuration
+        id: publisher
+        env:
+          APP_CLIENT_ID: ${{ vars.CONTRIBUTOR_APP_CLIENT_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.CONTRIBUTOR_APP_PRIVATE_KEY }}
+          TABLE_CHANGED: ${{ steps.table.outputs.changed }}
+        run: |
+          if [[ -n "$APP_CLIENT_ID" && -n "$APP_PRIVATE_KEY" ]]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$TABLE_CHANGED" == "true" ]]; then
+            echo "::error::Configure CONTRIBUTOR_APP_CLIENT_ID and CONTRIBUTOR_APP_PRIVATE_KEY. See CONTRIBUTING.md."
+            exit 1
+          fi
+
+      - name: Authenticate the contributor app
+        if: steps.publisher.outputs.configured == 'true'
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.CONTRIBUTOR_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CONTRIBUTOR_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Create or refresh the contributor PR
+        if: steps.publisher.outputs.configured == 'true'
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          base: main
+          branch: automation/readme-contributors
+          delete-branch: true
+          add-paths: README.md
+          author: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>
+          commit-message: "docs: refresh contributor thanks"
+          title: "Thank contributors for merged pull requests"
+          body: |
+            Refreshes the contributor table in the README using Omux's merged pull requests.
+            Each contributor has one row with their total. The maintainer and bot accounts are excluded.
