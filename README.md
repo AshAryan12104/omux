@@ -136,6 +136,19 @@ Verify a downloaded package with `gh attestation verify <file> --repo bibek20062
 - **Send a patch** using the [contributing guide](CONTRIBUTING.md) and [code of conduct](CODE_OF_CONDUCT.md).
 - **Report a vulnerability privately** using the [security policy](SECURITY.md).
 
+## Thanks to our contributors
+
+Thanks to everyone who has contributed a merged pull request to Omux.
+
+<!-- CONTRIBUTORS:START -->
+
+| Contributor | Merged PRs |
+| --- | ---: |
+| Thanks, [@fainir](https://github.com/fainir), for your first contribution! | 1 |
+| Thanks, [@NginxL](https://github.com/NginxL), for your first contribution! | 1 |
+
+<!-- CONTRIBUTORS:END -->
+
 ## License and credits
 
 Omux is available under the [MIT License](LICENSE). The macOS terminal uses [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm).
