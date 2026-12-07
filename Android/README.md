@@ -16,3 +16,30 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 Use Android 8.0 or later. If more than one device is connected, run `adb devices` and select the intended device with `adb -s <serial>`.
 
 On the Mac, enable **Mobile Access**. In Android, choose **Add Device** and scan the QR code or paste the pairing link. For account discovery, sign in to the same Omnix account on both devices. See [pairing and access away from home](../docs/user-guide.md#connect-using-your-omnix-account).
+
+## Run on an Android emulator
+
+You do not need a phone to try the app. Create a virtual device in Android Studio, install the debug APK on it, and open Omux without pairing anything.
+
+In Android Studio, open **Tools → Device Manager** and click **Create Virtual Device**. Pick a phone hardware profile, such as Pixel, then choose a system image. An API 36 image matches the SDK the app builds against; any image from Android 8.0 (API 26) up also works, because that is the app's minimum. Download the image from the picker if it is not installed yet, then click **Finish**. Click the **Play** icon next to the device to start it.
+
+With the emulator running, list the attached devices and copy its serial.
+
+```sh
+adb devices
+```
+
+The emulator appears with a serial such as `emulator-5554`. Build the debug APK and install it on that serial.
+
+```sh
+./gradlew :app:assembleDebug
+adb -s emulator-5554 install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+Open **omux** from the launcher, or start the main activity from the command line.
+
+```sh
+adb -s emulator-5554 shell am start -n app.omux.android/.MainActivity
+```
+
+The app opens on the **Devices** screen with an **Add Device** button and an Omnix sign-in option. That screen is the final check: the APK installed and launched, and no Mac pairing is needed to see it.
