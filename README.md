@@ -140,14 +140,7 @@ Verify a downloaded package with `gh attestation verify <file> --repo bibek20062
 
 Thanks to everyone who has contributed a merged pull request to Omux.
 
-<!-- CONTRIBUTORS:START -->
-
-| Contributor | Merged PRs |
-| --- | ---: |
-| Thanks, [@fainir](https://github.com/fainir), for your first contribution! | 1 |
-| Thanks, [@suirindo](https://github.com/suirindo), for your first contribution! | 1 |
-
-<!-- CONTRIBUTORS:END -->
+[View contributor credits and merged PR totals](https://github.com/bibek200620/omux/blob/contributor-credits/CONTRIBUTORS.md).
 
 ## License and credits
 
