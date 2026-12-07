@@ -36,6 +36,20 @@ class ContributorTests(unittest.TestCase):
             ],
         )
 
+    def test_empty_history_shows_first_contributor_message(self):
+        self.assertEqual(
+            render_contributors([[]], excluded_user_id=999),
+            "The first community contributor will appear here after their pull request is merged.",
+        )
+
+    def test_history_with_only_maintainer_and_bot_shows_first_contributor_message(self):
+        maintainer = pull_request(1, "renamed-maintainer", 999)
+        bot = pull_request(2, "example[bot]", 400, kind="Bot")
+        self.assertEqual(
+            render_contributors([[maintainer], [bot]], excluded_user_id=999),
+            "The first community contributor will appear here after their pull request is merged.",
+        )
+
     def test_only_the_marked_section_changes_and_reruns_are_idempotent(self):
         before = "# Omux\n\n"
         after = "\n\n## License\n"
