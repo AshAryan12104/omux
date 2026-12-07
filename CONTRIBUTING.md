@@ -36,6 +36,6 @@ For a bug report, include the build or commit, operating system, simple reproduc
 
 ## Maintain the contributor table
 
-The [Thank contributors workflow](.github/workflows/contributor-thanks.yml) reads pull requests merged into `main` and proposes a README update through the `automation/readme-contributors` branch. It counts each merged PR once for its author. The maintainer account and bot accounts are excluded. Review and merge the generated PR through the usual checks.
+The [Thank contributors workflow](.github/workflows/contributor-thanks.yml) counts each pull request merged into `main` once for its author. The maintainer account and bot accounts are excluded. It publishes the updated [CONTRIBUTORS.md](https://github.com/bibek200620/omux/blob/contributor-credits/CONTRIBUTORS.md) directly to the `contributor-credits` branch, which holds the generated file.
 
-To activate publishing, create a GitHub App with **Contents** and **Pull requests** repository permissions set to **Read and write**. Install it only on this repository. In the repository's **Settings → Secrets and variables → Actions**, save the app's Client ID as the variable `CONTRIBUTOR_APP_CLIENT_ID` and its private key as the secret `CONTRIBUTOR_APP_PRIVATE_KEY`. Run **Thank contributors** from the **Actions** tab on `main` to refresh the table on demand.
+Publishing uses the Omux Contributor Thanks GitHub App. The workflow requests Contents write access for its installation token and uses the `CONTRIBUTOR_APP_CLIENT_ID` Actions variable and `CONTRIBUTOR_APP_PRIVATE_KEY` Actions secret. Run **Thank contributors** from the **Actions** tab on `main` to rebuild the file on demand.
