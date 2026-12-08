@@ -25,6 +25,16 @@ Install tmux to exercise the live tmux and fixture SSH tests. Set `OMUX_TEST_TMU
 
 Use a test workspace and account for changes that affect pairing, authentication, or terminal input. Exercise the normal app flow, such as disconnecting and reconnecting a phone or quitting and reopening Omux. Note which devices and OS versions you used.
 
+### Mac terminal connection harness
+
+Run the harness from the repository root using the same macOS and Xcode setup as the desktop tests. It uses a disposable shell and binds the host to `127.0.0.1` on a system-selected port. No phone, account, or external network service is needed during the test.
+
+```sh
+swift test --build-system native --filter MacTerminalConnectionTests
+```
+
+The test pairs a local client, lists the shell, and verifies command output through a terminal snapshot. It disconnects the first client, pairs a fresh client, and checks the original session ID, recorded output, shell PID, and command counter. A failure names the step that failed, and the fixture closes both clients, stops the host, and tears down the shell.
+
 ## Open a pull request
 
 1. Create a branch from current `main` or the feature branch named in the issue.

@@ -25,11 +25,17 @@ public final class RemoteSessionHost {
     }
 
     public func start() {
+        start(listeningOn: nil)
+    }
+
+    func start(listeningOn endpoint: NWEndpoint?) {
         guard listener == nil else { return }
         error = nil
         let key = SessionPairing.newKey()
         do {
-            let listener = try NWListener(using: RemoteTLS.parameters(key: key))
+            let parameters = RemoteTLS.parameters(key: key)
+            parameters.requiredLocalEndpoint = endpoint
+            let listener = try NWListener(using: parameters)
             self.listener = listener
             self.key = key
             starting = true
