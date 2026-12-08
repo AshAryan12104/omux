@@ -39,6 +39,23 @@ struct PaneTreeView: View {
     }
 }
 
+extension Workspace {
+    func accessibilityLabel(for pane: Pane) -> String {
+        guard let index = tree.panes.firstIndex(where: { $0.id == pane.id }) else {
+            return String(localized: "Pane")
+        }
+        return String(localized: "Pane \(index + 1)")
+    }
+
+    func accessibilityLabel(for tab: Surface, in pane: Pane) -> String {
+        let paneLabel = accessibilityLabel(for: pane)
+        guard let index = pane.tabs.firstIndex(where: { $0.id == tab.id }) else {
+            return String(localized: "\(tab.title), \(paneLabel)")
+        }
+        return String(localized: "\(tab.title), tab \(index + 1) of \(pane.tabs.count), \(paneLabel)")
+    }
+}
+
 struct PaneView: View {
     let pane: Pane
     let model: AppModel
@@ -89,6 +106,9 @@ struct PaneView: View {
                 }
         }
         .background(Palette.terminal)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(workspace.accessibilityLabel(for: pane))
+        .accessibilityValue(isFocused ? Text("Active pane") : Text("Inactive pane"))
     }
 
     private func dropDirection(at point: CGPoint) -> SplitDirection? {
@@ -121,6 +141,8 @@ struct PaneView: View {
 
     private func tabItem(_ tab: Surface) -> some View {
         let selected = tab.id == pane.selectedID
+        let accessibilityLabel = workspace.accessibilityLabel(for: tab, in: pane)
+        let hasUnsavedChanges = if case .file(let document) = tab.content { document.hasEdits } else { false }
         return HStack(spacing: 0) {
             Button {
                 model.select(tab, in: pane, workspace: workspace)
@@ -129,9 +151,8 @@ struct PaneView: View {
                     Image(systemName: tab.icon)
                         .foregroundStyle(selected && isFocused ? Palette.text : Palette.muted)
                     Text(tab.title).lineLimit(1).truncationMode(.middle)
-                    if case .file(let document) = tab.content, document.hasEdits {
+                    if hasUnsavedChanges {
                         Circle().fill(Palette.text).frame(width: 5, height: 5)
-                            .accessibilityLabel("Unsaved changes")
                     }
                 }
                 .font(.system(size: 12, weight: selected ? .semibold : .medium))
@@ -141,9 +162,12 @@ struct PaneView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(accessibilityLabel)
+            .accessibilityValue(hasUnsavedChanges ? Text("Unsaved changes") : Text(""))
             .accessibilityAddTraits(selected ? [.isSelected] : [])
             .help(tab.title)
-            ToolButton(icon: "xmark", title: "Close \(tab.title) Tab") {
+            ToolButton(icon: "xmark", title: "Close \(tab.title) Tab",
+                       accessibilityTitle: String(localized: "Close \(accessibilityLabel)")) {
                 model.close(tab, in: pane, workspace: workspace)
             }
         }
@@ -248,16 +272,7 @@ struct NativeSurface: NSViewRepresentable {
     func updateNSView(_ host: Host, context: Context) {
         if host.content !== view || view.superview !== host { host.install(view) }
         if let terminal = view as? ShellView { terminal.onFocus = onFocus }
-        if let focus, focus != host.lastFocus {
-            host.lastFocus = focus
-            DispatchQueue.main.async { [weak host, weak view] in
-                guard let host, let view, host.lastFocus == focus, view.superview === host,
-                      let window = host.window else { return }
-                window.makeFirstResponder(view)
-            }
-        } else if focus == nil {
-            host.lastFocus = nil
-        }
+        host.requestFocus(focus)
     }
 
     static func dismantleNSView(_ host: Host, coordinator: ()) {
@@ -268,7 +283,7 @@ struct NativeSurface: NSViewRepresentable {
 
     final class Host: NSView {
         weak var content: NSView?
-        var lastFocus: Int?
+        private var focusRequest: Int?
 
         func install(_ view: NSView) {
             if let content, content.superview === self { content.removeFromSuperview() }
@@ -276,6 +291,29 @@ struct NativeSurface: NSViewRepresentable {
             content = view
             addSubview(view)
             needsLayout = true
+            focusContentWhenAttached()
+        }
+
+        func requestFocus(_ request: Int?) {
+            guard request != focusRequest else { return }
+            focusRequest = request
+            focusContentWhenAttached()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            // SwiftUI can request focus before a new terminal is attached to its window.
+            focusContentWhenAttached()
+        }
+
+        private func focusContentWhenAttached() {
+            guard let request = focusRequest, let view = content, let window else { return }
+            DispatchQueue.main.async { [weak self, weak view, weak window] in
+                guard let self, let view, let window, focusRequest == request,
+                      view.superview === self, self.window === window,
+                      window.firstResponder !== view else { return }
+                window.makeFirstResponder(view)
+            }
         }
 
         override func layout() {

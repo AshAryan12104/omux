@@ -22,6 +22,7 @@ enum Palette {
 struct ToolButton: View {
     let icon: String
     let title: String
+    var accessibilityTitle: String? = nil
     var foreground = Palette.muted
     var shortcutHint: String? = nil
     var avatar: CGImage? = nil
@@ -50,7 +51,7 @@ struct ToolButton: View {
         }
         .buttonStyle(ToolButtonStyle(foreground: foreground))
         .help(title)
-        .accessibilityLabel(title)
+        .accessibilityLabel(accessibilityTitle ?? title)
     }
 }
 
@@ -120,6 +121,11 @@ struct WorkspaceView: View {
                     } else {
                         PaneTreeView(tree: workspace.visibleTree, model: model, workspace: workspace)
                             .coordinateSpace(name: workspace.id)
+                            .onChange(of: workspace.focusedPane.selectedID) {
+                                let pane = workspace.focusedPane
+                                let label = workspace.accessibilityLabel(for: pane.active, in: pane)
+                                AccessibilityNotification.Announcement(String(localized: "\(label), selected")).post()
+                            }
                     }
                 }
                     .id(workspace.id)

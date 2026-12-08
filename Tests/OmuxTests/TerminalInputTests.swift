@@ -1,6 +1,110 @@
 import AppKit
+import SwiftUI
 import Testing
 @testable import Omux
+
+@MainActor
+@Test func terminalFocusWaitsForWindowAttachmentAndIgnoresCancelledRequests() async {
+    _ = NSApplication.shared
+    let frame = NSRect(x: 0, y: 0, width: 680, height: 400)
+    let host = NativeSurface.Host(frame: frame)
+    let terminal = ShellView(frame: frame)
+    host.install(terminal)
+    host.requestFocus(1)
+    await drainMainQueue()
+
+    let window = NSWindow(contentRect: frame, styleMask: .titled, backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    window.contentView?.addSubview(host)
+    await drainMainQueue()
+    #expect(window.firstResponder === terminal)
+
+    window.makeFirstResponder(window)
+    host.requestFocus(2)
+    host.requestFocus(nil)
+    await drainMainQueue()
+    #expect(window.firstResponder === window)
+}
+
+@MainActor
+@Test func splitTerminalTabsRestoreFocusAndSendOrdinaryKeysToTheSelectedShell() async throws {
+    _ = NSApplication.shared
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let suite = "OmuxTerminalFocus-\(UUID())"
+    let preferences = try #require(UserDefaults(suiteName: suite))
+    defer { preferences.removePersistentDomain(forName: suite) }
+    let model = AppModel(services: WorkspaceServices(preferences: preferences), windowID: UUID(), directory: folder)
+    let workspace = model.active
+    defer {
+        for pane in workspace.tree.panes {
+            for tab in pane.tabs {
+                if case .terminal(let terminal) = tab.content { terminal.close() }
+            }
+        }
+    }
+    let left = workspace.focusedPane
+    let leftTerminal = try #require(model.activeTerminal)
+    model.split(.right, pane: left, workspace: workspace)
+    let right = workspace.focusedPane
+    let rightTerminal = try #require(model.activeTerminal)
+
+    let frame = NSRect(x: 0, y: 0, width: 760, height: 440)
+    let window = NSWindow(contentRect: frame, styleMask: .titled, backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    let root = NSHostingView(rootView: PaneTreeView(tree: workspace.tree, model: model, workspace: workspace)
+        .coordinateSpace(name: workspace.id))
+    window.contentView = root
+
+    func waitForFocus(_ terminal: TerminalSession) async -> Bool {
+        for _ in 0..<50 {
+            root.layoutSubtreeIfNeeded()
+            if window.firstResponder === terminal.view { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return false
+    }
+
+    try #require(await waitForFocus(rightTerminal))
+    leftTerminal.setTerminalTitle(source: leftTerminal.view, title: "Shell")
+    rightTerminal.setTerminalTitle(source: rightTerminal.view, title: "Shell")
+    #expect(workspace.accessibilityLabel(for: left.active, in: left) == "Shell, tab 1 of 1, Pane 1")
+    #expect(workspace.accessibilityLabel(for: right.active, in: right) == "Shell, tab 1 of 1, Pane 2")
+
+    model.addTab(.terminal, to: right, workspace: workspace)
+    let newTerminal = try #require(model.activeTerminal)
+    try #require(await waitForFocus(newTerminal))
+    newTerminal.setTerminalTitle(source: newTerminal.view, title: "Shell")
+    #expect(workspace.accessibilityLabel(for: right.active, in: right) == "Shell, tab 2 of 2, Pane 2")
+
+    model.endActiveTerminal()
+    try #require(await waitForFocus(rightTerminal))
+    var leftInput: [UInt8] = []
+    var rightInput: [UInt8] = []
+    leftTerminal.view.externalInput = { leftInput.append(contentsOf: $0) }
+    rightTerminal.view.externalInput = { rightInput.append(contentsOf: $0) }
+
+    let responder = try #require(window.firstResponder)
+    for (characters, keyCode): (String, UInt16) in [("a", 0), ("\r", 36)] {
+        let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                                 timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                                 characters: characters, charactersIgnoringModifiers: characters,
+                                                 isARepeat: false, keyCode: keyCode))
+        responder.keyDown(with: event)
+    }
+    #expect(rightInput == [97, 13])
+    #expect(leftInput.isEmpty)
+}
+
+@MainActor
+private func drainMainQueue() async {
+    await withCheckedContinuation { continuation in
+        DispatchQueue.main.async { continuation.resume() }
+    }
+}
 
 @MainActor
 @Test func mouseReportingDoesNotReceiveNativeSelectionGestures() throws {
