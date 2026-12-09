@@ -326,6 +326,7 @@ public final class RemoteSessionHost {
                         throw RemoteSessionError.invalidPairing
                     }
                     try peer.send(RemoteReply(id: request.id, accepted: true, viewOnly: route.access.readOnly))
+                    authenticationTimeout.cancel()
                     self.connected.insert(id)
                     self.clientCount = self.connected.count
                     if let expiry = self.provisionalDevices.removeValue(forKey: routeID) {
