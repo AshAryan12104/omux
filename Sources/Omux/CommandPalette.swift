@@ -36,7 +36,7 @@ struct CommandPaletteView: View {
             command("Workspace Templates", nil, icon: "rectangle.on.rectangle") { model.showsWorkspaceTemplates = true },
             command("Connect a Workspace", nil, icon: "network") { model.showsConnections = true },
             command("Open Folder…", shortcuts.label(for: .openFolder), icon: "folder", action: model.chooseFolder),
-            command("Edit Workspace Details…", "⇧⌘R", icon: "pencil", action: model.editWorkspaceDetails),
+            command("Edit Workspace Details…", shortcuts.label(for: .editWorkspaceDetails), icon: "pencil", action: model.editWorkspaceDetails),
             command("Git Changes…", nil, icon: "arrow.triangle.branch") { model.showGitDiff() },
             command("Open Omnix Task…", nil, icon: "checklist") { model.showsOmnixTaskHandoff = true },
             command("Pull Request Status…", nil, icon: "arrow.triangle.pull") { model.workspaceForPullRequest = workspace },
@@ -77,7 +77,7 @@ struct CommandPaletteView: View {
         if let browser = model.activeBrowser {
             actions.append(command("Focus Browser Address", "⌘L", icon: "magnifyingglass", action: model.focusBrowserAddress))
             if browser.url != nil {
-                actions.append(command(browser.isLoading ? "Stop Loading" : "Reload Web Page", "⌘R",
+                actions.append(command(browser.isLoading ? "Stop Loading" : "Reload Web Page", shortcuts.label(for: .browserReload),
                                        icon: "arrow.clockwise", action: browser.reloadOrStop))
             }
         }
