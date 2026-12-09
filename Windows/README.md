@@ -48,8 +48,13 @@ node .\scripts\verify-desktop.cjs
 
 It copies the checkout to a unique sibling path containing spaces and Unicode,
 builds and launches that copy, and waits for you to close the window with **X**.
-It then checks the launch log, exit code, and remaining Electron processes for
-that exact copy and saves `desktop-verification.json` beside it. A failed check
+It then checks the renderer readiness result, exit code, and remaining Electron processes for
+that exact copy and saves `desktop-verification.json` beside it. The app verifies
+the actual page URL, heading, ready text, decoded logo, stylesheet, preload metadata,
+absence of exposed Node globals, and native window visibility before emitting the
+readiness marker. A loaded page alone is insufficient. The report records source
+SHA-256 hashes and compares built files and artwork to those sources. Each run uses
+isolated app data under its copied checkout. A failed check
 stops without recording a pass. The copied checkout is retained for inspection.
 
 1. Use a fresh checkout with no `Windows/node_modules` or `Windows/dist`.

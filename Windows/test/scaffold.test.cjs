@@ -33,7 +33,7 @@ test('build emits the actual local assets in a checkout with spaces and Unicode'
   const { windows, artwork } = fixture(t);
   const result = build(windows);
   assert.equal(result.status, 0, result.stderr);
-  const expected = ['assets.cjs', 'index.html', 'main.cjs', 'omux-icon.png', 'preload.cjs', 'renderer.js', 'styles.css'];
+  const expected = ['assets.cjs', 'index.html', 'main.cjs', 'omux-icon.png', 'preload.cjs', 'readiness.cjs', 'renderer.js', 'styles.css'];
   assert.deepEqual(fs.readdirSync(path.join(windows, 'dist')).sort(), expected);
   for (const name of expected) {
     const source = name === 'omux-icon.png' ? artwork : path.join(windows, 'src', name);
@@ -86,6 +86,11 @@ async function desktop(options = {}) {
       super(); events.configuration = configuration; events.window = this;
       this.webContents = new EventEmitter();
       this.webContents.setWindowOpenHandler = handler => { events.openWindow = handler; };
+      this.webContents.executeJavaScript = async () => ({
+        url: APP_URL, title: 'Omux', heading: 'Welcome to Omux', status: 'Desktop preview ready.',
+        runtime: 'Electron fixture', platform: 'win32', electronVersion: 'fixture',
+        logoLoaded: true, stylesLoaded: true, nodeExposed: false, ...options.readiness
+      });
     }
     setMenu() {}
     async loadURL(url) {
@@ -96,6 +101,7 @@ async function desktop(options = {}) {
     show() { events.shown = true; }
     focus() { events.focused = true; }
     isDestroyed() { return false; }
+    isVisible() { return !options.stayHidden && !!events.shown; }
   }
   const electron = {
     app, BrowserWindow: Window,
@@ -113,12 +119,14 @@ async function desktop(options = {}) {
     require: name => {
       if (name === 'electron') return electron;
       if (name === './assets.cjs') return require('../src/assets.cjs');
+      if (name === './readiness.cjs') return require('../src/readiness.cjs');
       if (name === 'node:fs/promises' && options.failResource) {
         return { readFile: async () => { throw new Error('fixture missing asset'); } };
       }
       return require(name);
     },
     __dirname: path.join(root, 'dist'), Response, console: { error() {}, log() {} },
+    process: { env: {}, versions: { electron: 'fixture' } },
     setTimeout: callback => { events.timeout = callback; return { unref() {} }; },
     clearTimeout: () => { events.timeoutCleared = true; }
   });
@@ -157,6 +165,19 @@ test('page startup failure names the failed step and exits unsuccessfully', asyn
   assert.equal(events.shown, undefined);
   assert.equal(events.exit, 1);
   assert.match(events.dialog.message, /Create desktop window: fixture load failure/);
+});
+
+test('a loaded page with a failed renderer is rejected before showing the window', async () => {
+  const { events } = await desktop({ readiness: { status: 'Starting the desktop preview…' } });
+  assert.equal(events.exit, 1);
+  assert.equal(events.shown, undefined);
+  assert.match(events.dialog.message, /Verify desktop contents:.*status/);
+});
+
+test('a native window that remains hidden is not reported ready', async () => {
+  const { events } = await desktop({ stayHidden: true });
+  assert.equal(events.exit, 1);
+  assert.match(events.dialog.message, /Show desktop window:.*not visible/);
 });
 
 test('preload failure is visible and does not leave an apparently healthy app', async () => {

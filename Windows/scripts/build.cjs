@@ -3,7 +3,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const root = path.resolve(__dirname, '..');
-const files = ['main.cjs', 'assets.cjs', 'preload.cjs', 'index.html', 'renderer.js', 'styles.css'];
+const files = ['main.cjs', 'assets.cjs', 'readiness.cjs', 'preload.cjs', 'index.html', 'renderer.js', 'styles.css'];
 const artwork = path.resolve(root, '../docs/branding/omux-icon.png');
 
 function build() {

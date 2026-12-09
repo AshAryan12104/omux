@@ -2,6 +2,7 @@ const { app, BrowserWindow, dialog, protocol, session } = require('electron');
 const { readFile } = require('node:fs/promises');
 const path = require('node:path');
 const { APP_URL, CSP, assetForURL } = require('./assets.cjs');
+const { READINESS_SCRIPT, READY_MARKER, assertDesktopReady } = require('./readiness.cjs');
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'omux', privileges: { standard: true, secure: true, supportFetchAPI: true } }
@@ -9,7 +10,7 @@ protocol.registerSchemesAsPrivileged([
 
 app.setName('Omux');
 app.setAppUserModelId('in.co.omni-x.omux');
-app.setPath('userData', path.join(app.getPath('appData'), 'Omux'));
+app.setPath('userData', process.env.OMUX_USER_DATA_DIR || path.join(app.getPath('appData'), 'Omux'));
 let window;
 let failing = false;
 let startupTimer;
@@ -66,10 +67,22 @@ async function openWindow() {
   window.on('closed', () => { window = null; });
   await window.loadURL(APP_URL);
   if (!failing && window && !window.isDestroyed()) {
+    try {
+      assertDesktopReady(await window.webContents.executeJavaScript(READINESS_SCRIPT), process.versions.electron);
+    } catch (error) {
+      failStartup('Verify desktop contents', error);
+      return;
+    }
+    if (failing || !window || window.isDestroyed()) return;
     window.show();
     window.focus();
+    if (!window.isVisible()) {
+      failStartup('Show desktop window', new Error('The native window is not visible.'));
+      return;
+    }
     clearTimeout(startupTimer);
     console.log('[Omux startup] Desktop page loaded; window shown.');
+    console.log(READY_MARKER);
   }
 }
 

@@ -1,6 +1,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
+const { READY_MARKER } = require('../src/readiness.cjs');
 
 function queryWindows(command, extraEnv = {}) {
   const executable = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe');
@@ -14,7 +16,7 @@ function queryWindows(command, extraEnv = {}) {
 
 function verifyResult(exitCode, log, remaining) {
   if (exitCode !== 0) throw new Error(`Desktop exited with code ${exitCode}. See desktop-launch.log.`);
-  if (!log.includes('Desktop page loaded; window shown.')) throw new Error('The launch log does not confirm a loaded, visible window.');
+  if (!log.includes(READY_MARKER)) throw new Error('The launch log does not confirm verified desktop contents and visibility.');
   if (!Array.isArray(remaining)) throw new Error('Windows process inspection returned an invalid result.');
   if (remaining.length) throw new Error(`Electron processes remain for this checkout: ${remaining.join(', ')}`);
 }
@@ -46,7 +48,10 @@ async function main() {
   let exitCode;
   try {
     exitCode = await new Promise((resolve, reject) => {
-      const child = spawn(process.execPath, [path.join(cwd, 'scripts/start.cjs')], { cwd, windowsHide: false, stdio: ['inherit', 'pipe', 'pipe'] });
+      const child = spawn(process.execPath, [path.join(cwd, 'scripts/start.cjs')], {
+        cwd, windowsHide: false, stdio: ['inherit', 'pipe', 'pipe'],
+        env: { ...process.env, OMUX_USER_DATA_DIR: path.join(destination, 'app-data') }
+      });
       for (const [stream, output] of [[child.stdout, process.stdout], [child.stderr, process.stderr]]) {
         stream.on('data', bytes => { fs.writeSync(fd, bytes); log += bytes.toString(); output.write(bytes); });
       }
@@ -63,10 +68,22 @@ async function main() {
     ConvertTo-Json -InputObject @($ids) -Compress
   `, { OMUX_VERIFY_EXECUTABLE: electronPath });
   verifyResult(exitCode, log, remaining);
+  const sourceHashes = {};
+  for (const name of ['assets.cjs', 'main.cjs', 'readiness.cjs', 'preload.cjs', 'index.html', 'renderer.js', 'styles.css']) {
+    const source = fs.readFileSync(path.join(cwd, 'src', name));
+    const built = fs.readFileSync(path.join(cwd, 'dist', name));
+    if (!source.equals(built)) throw new Error(`Built file differs from verified source: ${name}`);
+    sourceHashes[name] = createHash('sha256').update(source).digest('hex');
+  }
+  const artwork = fs.readFileSync(path.join(destination, 'docs/branding/omux-icon.png'));
+  if (!artwork.equals(fs.readFileSync(path.join(cwd, 'dist/omux-icon.png')))) throw new Error('Built artwork differs from repository artwork.');
+  sourceHashes['omux-icon.png'] = createHash('sha256').update(artwork).digest('hex');
   const report = {
     checkedAt: new Date().toISOString(), ...host, standardUser: true, checkoutPath: destination,
     node: process.version, electron: require('../package.json').devDependencies.electron,
-    pageLoadedAndWindowShown: true, cleanExitCode: exitCode, remainingElectronProcesses: remaining.length, result: 'PASS'
+    rendererContentsVerified: true, pageLoadedAndWindowShown: true,
+    isolatedAppData: true, sourceHashes,
+    cleanExitCode: exitCode, remainingElectronProcesses: remaining.length, result: 'PASS'
   };
   const reportPath = path.join(destination, 'desktop-verification.json');
   fs.writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n');

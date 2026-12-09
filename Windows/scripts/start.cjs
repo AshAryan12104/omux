@@ -7,7 +7,7 @@ function start() {
     throw new Error('This preview targets Windows 11 x64. Build checks can run on other platforms.');
   }
   const root = path.resolve(__dirname, '..');
-  for (const name of ['main.cjs', 'assets.cjs', 'preload.cjs', 'index.html', 'renderer.js', 'styles.css', 'omux-icon.png']) {
+  for (const name of ['main.cjs', 'assets.cjs', 'readiness.cjs', 'preload.cjs', 'index.html', 'renderer.js', 'styles.css', 'omux-icon.png']) {
     if (!fs.existsSync(path.join(root, 'dist', name))) throw new Error(`Missing dist/${name}. Run npm run build first.`);
   }
   let executable;
