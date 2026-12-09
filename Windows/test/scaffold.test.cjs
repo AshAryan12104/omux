@@ -1,0 +1,183 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const vm = require('node:vm');
+const { EventEmitter } = require('node:events');
+const { spawnSync } = require('node:child_process');
+const { test } = require('node:test');
+const { APP_URL, assetForURL } = require('../src/assets.cjs');
+const root = path.resolve(__dirname, '..');
+
+function fixture(t) {
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'omux scaffold '));
+  t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+  const project = path.join(temporary, 'project with spaces é');
+  const windows = path.join(project, 'Windows');
+  fs.mkdirSync(windows, { recursive: true });
+  for (const folder of ['src', 'scripts']) fs.cpSync(path.join(root, folder), path.join(windows, folder), { recursive: true });
+  const artwork = path.join(project, 'docs/branding/omux-icon.png');
+  fs.mkdirSync(path.dirname(artwork), { recursive: true });
+  fs.copyFileSync(path.resolve(root, '../docs/branding/omux-icon.png'), artwork);
+  return { windows, artwork };
+}
+
+function build(windows) {
+  // Run outside the package directory to catch accidental cwd dependencies.
+  return spawnSync(process.execPath, [path.join(windows, 'scripts/build.cjs')], {
+    cwd: os.tmpdir(), encoding: 'utf8', windowsHide: true
+  });
+}
+
+test('build emits the actual local assets in a checkout with spaces and Unicode', t => {
+  const { windows, artwork } = fixture(t);
+  const result = build(windows);
+  assert.equal(result.status, 0, result.stderr);
+  const expected = ['assets.cjs', 'index.html', 'main.cjs', 'omux-icon.png', 'preload.cjs', 'renderer.js', 'styles.css'];
+  assert.deepEqual(fs.readdirSync(path.join(windows, 'dist')).sort(), expected);
+  for (const name of expected) {
+    const source = name === 'omux-icon.png' ? artwork : path.join(windows, 'src', name);
+    assert.deepEqual(fs.readFileSync(path.join(windows, 'dist', name)), fs.readFileSync(source));
+  }
+});
+
+test('missing artwork fails the build and preserves the previous output', t => {
+  const { windows, artwork } = fixture(t);
+  assert.equal(build(windows).status, 0);
+  const previous = fs.readFileSync(path.join(windows, 'dist/index.html'));
+  fs.rmSync(artwork);
+  const result = build(windows);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /\[Omux build\] Failed:.*omux-icon\.png/);
+  assert.deepEqual(fs.readFileSync(path.join(windows, 'dist/index.html')), previous);
+});
+
+test('invalid JavaScript fails before producing a build', t => {
+  const { windows } = fixture(t);
+  fs.writeFileSync(path.join(windows, 'src/main.cjs'), 'const broken = ;');
+  const result = build(windows);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Check .*main\.cjs/);
+  assert.equal(fs.existsSync(path.join(windows, 'dist')), false);
+});
+
+test('asset routing rejects network URLs and files outside the renderer allowlist', () => {
+  assert.equal(assetForURL(APP_URL, root).file, path.join(root, 'index.html'));
+  for (const url of [
+    'https://app/index.html', 'file:///index.html', 'omux://other/index.html',
+    'omux://app/main.cjs', 'omux://app/preload.cjs', 'omux://app/../package.json',
+    'omux://app/%2e%2e/package.json', 'omux://user@app/index.html',
+    'omux://app/index.html?file=main.cjs', 'not a URL'
+  ]) assert.equal(assetForURL(url, root), null, url);
+});
+
+async function desktop(options = {}) {
+  const events = {};
+  const app = new EventEmitter();
+  app.setName = name => { events.name = name; };
+  app.setAppUserModelId = () => {};
+  app.getPath = () => os.tmpdir();
+  app.setPath = (name, value) => { events[name] = value; };
+  app.whenReady = () => Promise.resolve();
+  app.quit = () => { events.quit = true; };
+  app.exit = code => { events.exit = code; };
+  class Window extends EventEmitter {
+    constructor(configuration) {
+      super(); events.configuration = configuration; events.window = this;
+      this.webContents = new EventEmitter();
+      this.webContents.setWindowOpenHandler = handler => { events.openWindow = handler; };
+    }
+    setMenu() {}
+    async loadURL(url) {
+      events.url = url;
+      if (options.failLoad) throw new Error('fixture load failure');
+    }
+    show() { events.shown = true; }
+    isDestroyed() { return false; }
+  }
+  const electron = {
+    app, BrowserWindow: Window,
+    dialog: { showErrorBox: (title, message) => { events.dialog = { title, message }; } },
+    protocol: {
+      registerSchemesAsPrivileged: schemes => { events.schemes = schemes; },
+      handle: (_scheme, handler) => { events.resource = handler; }
+    },
+    session: { defaultSession: {
+      setPermissionRequestHandler: handler => { events.permissionRequest = handler; },
+      setPermissionCheckHandler: handler => { events.permissionCheck = handler; }
+    } }
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'src/main.cjs'), 'utf8'), {
+    require: name => {
+      if (name === 'electron') return electron;
+      if (name === './assets.cjs') return require('../src/assets.cjs');
+      if (name === 'node:fs/promises' && options.failResource) {
+        return { readFile: async () => { throw new Error('fixture missing asset'); } };
+      }
+      return require(name);
+    },
+    __dirname: path.join(root, 'dist'), Response, console: { error() {} }
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  return { app, events };
+}
+
+test('desktop boundary isolates the renderer and denies navigation and permissions', async () => {
+  const { app, events } = await desktop();
+  assert.equal(events.url, APP_URL);
+  assert.equal(events.shown, true);
+  const preferences = events.configuration.webPreferences;
+  assert.equal(preferences.sandbox, true);
+  assert.equal(preferences.contextIsolation, true);
+  assert.equal(preferences.nodeIntegration, false);
+  assert.equal(preferences.webSecurity, true);
+  assert.equal(preferences.webviewTag, false);
+  assert.equal(events.openWindow().action, 'deny');
+  assert.equal(events.permissionCheck(), false);
+  events.permissionRequest(null, 'clipboard-read', allowed => assert.equal(allowed, false));
+  for (const name of ['will-navigate', 'will-redirect']) {
+    let prevented = false;
+    events.window.webContents.emit(name, { preventDefault() { prevented = true; } });
+    assert.equal(prevented, true);
+  }
+  assert.equal((await events.resource({ method: 'GET', url: 'omux://app/main.cjs' })).status, 404);
+  assert.equal((await events.resource({ method: 'POST', url: APP_URL })).status, 405);
+  app.emit('window-all-closed');
+  assert.equal(events.quit, true);
+});
+
+test('page startup failure names the failed step and exits unsuccessfully', async () => {
+  const { events } = await desktop({ failLoad: true });
+  assert.equal(events.shown, undefined);
+  assert.equal(events.exit, 1);
+  assert.match(events.dialog.message, /Create desktop window: fixture load failure/);
+});
+
+test('preload failure is visible and does not leave an apparently healthy app', async () => {
+  const { events } = await desktop();
+  events.window.webContents.emit('preload-error', {}, 'preload.cjs', new Error('fixture preload failure'));
+  assert.equal(events.exit, 1);
+  assert.match(events.dialog.message, /Load preload: fixture preload failure/);
+});
+
+test('missing bundled resources produce an actionable fatal error', async () => {
+  const { events } = await desktop({ failResource: true });
+  const response = await events.resource({ method: 'GET', url: 'omux://app/styles.css' });
+  assert.equal(response.status, 500);
+  assert.equal(events.exit, 1);
+  assert.match(events.dialog.message, /Load bundled asset: fixture missing asset/);
+});
+
+test('preload exposes only static runtime metadata', () => {
+  let bridge;
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'src/preload.cjs'), 'utf8'), {
+    require: name => {
+      assert.equal(name, 'electron');
+      return { contextBridge: { exposeInMainWorld(name, value) { bridge = { name, value }; } } };
+    },
+    process: { platform: 'win32', versions: { electron: 'fixture' } }
+  });
+  assert.equal(bridge.name, 'omux');
+  assert.deepEqual(Object.keys(bridge.value).sort(), ['electronVersion', 'platform']);
+  assert.equal(Object.isFrozen(bridge.value), true);
+});
