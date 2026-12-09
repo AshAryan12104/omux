@@ -29,10 +29,10 @@ Omux screenshot demo: http://127.0.0.1:8765/
 Serving loopback only. Press Ctrl-C to stop.
 ```
 
-If port `8765` is occupied, choose another port and use it everywhere below:
+If port `8765` is occupied, ask the system to choose a free port and use the printed URL in the steps below.
 
 ```sh
-python3 scripts/screenshot_demo.py --port 8766
+python3 scripts/screenshot_demo.py --port 0
 ```
 
 To check the JSON response from another terminal:
