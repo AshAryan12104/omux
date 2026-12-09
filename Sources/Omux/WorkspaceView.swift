@@ -176,7 +176,7 @@ struct WorkspaceView: View {
             BrowserAccountView(account: model.account)
         }
         .sheet(isPresented: $model.showsMobileAccess) {
-            MobileAccessView(host: model.mobileAccess, deviceSharing: model.deviceSharing, account: model.account)
+            MobileAccessView(host: model.mobileAccess, deviceSharing: model.deviceSharing, account: model.account, workspaceID: workspace.id)
         }
         .sheet(item: $model.fileCreation) { request in
             CreateFileView(model: model, request: request)
@@ -630,8 +630,15 @@ struct WorkspaceView: View {
                     ForEach(workspace.listeningPorts, id: \.self) { port in
                         Button("Open localhost:\(String(port))") { model.openLocalPort(port, in: workspace) }
                         if !model.mobileAccess.previewPorts.contains(port) {
-                            Button("Share port \(String(port)) with paired phones") { model.mobileAccess.sharePreview(port) }
-                                .disabled(model.mobileAccess.port == nil)
+                            Button("Share port \(String(port)) with paired phones") {
+                                Task {
+                                    guard let listener = await WorkspacePorts.previewListener(port: port) else { return }
+                                    model.mobileAccess.sharePreview(port) {
+                                        await WorkspacePorts.previewListener(port: port) == listener
+                                    }
+                                }
+                            }
+                            .disabled(!model.mobileAccess.devices.contains { !$0.access.readOnly })
                         }
                     }
                 } label: {

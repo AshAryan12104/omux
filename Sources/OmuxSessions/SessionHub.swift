@@ -20,6 +20,7 @@ public struct TerminalSessionInfo: Codable, Sendable, Equatable, Identifiable {
     public var attentionID: UUID?
     public var supportsAttachments: Bool? = nil
     public var codexAction: CodexActionKind? = nil
+    public var requiresMacReview: Bool? = nil
 
     public init(id: UUID, workspaceID: UUID, title: String, directory: String,
                 columns: Int, rows: Int, isRunning: Bool, activity: TerminalActivity? = nil, attentionID: UUID? = nil) {
@@ -173,6 +174,11 @@ public final class SessionHub {
         sequence += 1
         let event = TerminalEvent(sequence: sequence, kind: kind, session: visibleInfo(info), bytes: bytes)
         for subscriber in subscribers.values { subscriber.yield(event) }
+    }
+
+    func requiresLocalDecision(in id: UUID) -> Bool {
+        guard let info = endpoints[id]?.info else { return false }
+        return info.requiresMacReview == true || info.codexAction == .permission || info.codexAction == .auth
     }
 
     func acceptsAttachment(to id: UUID) -> Bool {

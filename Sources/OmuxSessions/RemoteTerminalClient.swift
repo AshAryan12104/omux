@@ -1,5 +1,7 @@
+import CryptoKit
 import Foundation
 import Network
+import Security
 
 @MainActor
 public final class RemoteTerminalClient {
@@ -8,11 +10,85 @@ public final class RemoteTerminalClient {
     private var pending: [UUID: CheckedContinuation<RemoteReply, any Error>] = [:]
     private var timeouts: [UUID: Task<Void, Never>] = [:]
     private var connected = false
+    private var deviceKey: P256.Signing.PrivateKey?
+    private var connecting = false
+    public private(set) var isViewOnly = true
     public var onDisconnect: ((any Error) -> Void)?
 
     public init() {}
 
-    public func connect(to pairing: SessionPairing) async throws {
+    @discardableResult
+    public func connect(to pairing: SessionPairing, onPairingCode: (String) -> Void = { _ in }) async throws -> SessionPairing {
+        guard !connecting else { throw RemoteSessionError.disconnected }
+        connecting = true
+        defer { connecting = false }
+        do {
+            let key = try signingKey()
+            try await establish(pairing)
+            var credential = pairing
+            if pairing.isInvitation {
+                guard let code = peer?.confirmationCode else { throw RemoteSessionError.invalidMessage }
+                onPairingCode(code)
+                let reply = try await request(.redeem, bytes: key.publicKey.x963Representation, timeout: .seconds(125))
+                guard let port = reply.pairingPort, let key = reply.pairingKey else {
+                    throw RemoteSessionError.invalidMessage
+                }
+                credential = try SessionPairing(host: pairing.host, port: port, key: key)
+                try Task.checkCancellation()
+                try await establish(credential)
+            }
+            guard let material = peer?.exporter(label: RemoteTLS.proofLabel, length: 32) else {
+                throw RemoteSessionError.invalidMessage
+            }
+            let signature = try key.signature(for: material).derRepresentation
+            let reply = try await request(.authenticate, bytes: signature)
+            guard reply.accepted == true else { throw RemoteSessionError.invalidMessage }
+            isViewOnly = reply.viewOnly ?? true
+            return credential
+        } catch {
+            disconnect()
+            throw error
+        }
+    }
+
+    private func signingKey() throws -> P256.Signing.PrivateKey {
+        if let deviceKey { return deviceKey }
+        #if os(iOS)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "app.omux.mobile.device-proof",
+            kSecAttrAccount as String: "signing-key-v2"
+        ]
+        var lookup = query
+        lookup[kSecReturnData as String] = true
+        lookup[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(lookup as CFDictionary, &item)
+        if status == errSecSuccess, let bytes = item as? Data {
+            let key = try P256.Signing.PrivateKey(rawRepresentation: bytes)
+            deviceKey = key
+            return key
+        }
+        guard status == errSecItemNotFound else {
+            throw RemoteSessionError.rejected("Unlock this phone to use its Omux pairing key.")
+        }
+        let key = P256.Signing.PrivateKey()
+        var record = query
+        record[kSecValueData as String] = key.rawRepresentation
+        record[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        let result = SecItemAdd(record as CFDictionary, nil)
+        if result == errSecDuplicateItem { return try signingKey() }
+        guard result == errSecSuccess else {
+            throw RemoteSessionError.rejected("The phone couldn’t save its Omux pairing key.")
+        }
+        #else
+        let key = P256.Signing.PrivateKey()
+        #endif
+        deviceKey = key
+        return key
+    }
+
+    private func establish(_ pairing: SessionPairing) async throws {
         disconnect()
         guard let port = NWEndpoint.Port(rawValue: pairing.port) else { throw RemoteSessionError.invalidPairing }
         let link = NWConnection(host: NWEndpoint.Host(pairing.host), port: port, using: RemoteTLS.parameters(key: pairing.key))
@@ -89,7 +165,7 @@ public final class RemoteTerminalClient {
     func request(_ operation: RemoteRequest.Operation, sessionID: UUID? = nil, bytes: Data? = nil,
                  attentionID: UUID? = nil, replyID: UUID? = nil,
                  includeAppearance: Bool? = nil, attachmentName: String? = nil,
-                 previewPort: UInt16? = nil) async throws -> RemoteReply {
+                 previewPort: UInt16? = nil, timeout: Duration = .seconds(8)) async throws -> RemoteReply {
         guard connected, let peer, pending.count < 8 else { throw RemoteSessionError.disconnected }
         let id = UUID()
         let request = RemoteRequest(id: id, operation: operation, sessionID: sessionID, bytes: bytes,
@@ -98,7 +174,7 @@ public final class RemoteTerminalClient {
         let reply = try await withCheckedThrowingContinuation { continuation in
             pending[id] = continuation
             timeouts[id] = Task { [weak self, weak peer] in
-                try? await Task.sleep(for: .seconds(8))
+                try? await Task.sleep(for: timeout)
                 if !Task.isCancelled, self?.pending[id] != nil { peer?.close(RemoteSessionError.timeout) }
             }
             do { try peer.send(request) }

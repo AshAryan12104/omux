@@ -8,66 +8,108 @@ struct MobileAccessView: View {
     let host: RemoteSessionHost
     let deviceSharing: DesktopDeviceSharing
     let account: BrowserAccount
+    let workspaceID: UUID
     @Environment(\.dismiss) private var dismiss
+    @AppStorage(TailscaleSession.preference) private var connectTailscale = false
     @ViewState private var address = ""
     @ViewState private var addresses: [String] = []
     @ViewState private var copied = false
+    @ViewState private var confirmationCode = ""
     @ViewState private var qr: NSImage?
+    @ViewState private var currentWorkspaceOnly = true
+    @ViewState private var readOnly = true
 
     private var pairing: SessionPairing? { host.pairing(for: address) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Mobile Access").font(.title2.weight(.semibold))
-            if account.identity != nil {
-                if let status = deviceSharing.status {
-                    Text(status).foregroundStyle(.secondary)
-                }
+            if let status = deviceSharing.status, host.enabled {
+                Text(status).foregroundStyle(.secondary)
+            } else if host.enabled, account.identity != nil {
+                Text("Updating your Omnix device list…").foregroundStyle(.secondary)
             }
-            if host.port != nil {
-                Text("Add Another Device")
+            if host.enabled {
+                Text("Pair a Phone")
                     .font(.headline)
-                Text("Scan this code on a phone using another account to share access to your terminals.")
+                Text("Invitations expire after two minutes. Confirm the code shown on your phone.")
                     .foregroundStyle(.secondary)
-                HStack(alignment: .center, spacing: 15) {
-                    if let qr {
-                        Image(nsImage: qr)
-                            .interpolation(.none)
-                            .resizable()
-                            .scaledToFit()
-                            .padding(10)
-                            .frame(width: 158, height: 158)
-                            .background(.white, in: RoundedRectangle(cornerRadius: 6))
-                            .accessibilityLabel("Mobile pairing QR code")
+                Picker("Network", selection: $address) {
+                    ForEach(addresses, id: \.self) { value in
+                        Text("\(Self.isPrivateTunnelAddress(value) ? "Tailscale" : "Local network") · \(value)").tag(value)
                     }
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Network for this QR code").font(.caption).foregroundStyle(.secondary)
-                        HStack(spacing: 5) {
-                            TextField("IP address or hostname", text: $address).textFieldStyle(.roundedBorder)
-                            if !addresses.isEmpty {
-                                Menu("Networks") {
-                                    ForEach(addresses, id: \.self) { value in
-                                        Button("\(Self.isPrivateTunnelAddress(value) ? "Tailscale" : "Local network") · \(value)") {
-                                            address = value
-                                        }
-                                    }
-                                }
-                                .fixedSize()
-                            }
-                        }
-                        Button(copied ? "Copied" : "Copy Pairing Link") { copyLink() }.disabled(pairing == nil)
-                        Text(host.clientCount == 1 ? "1 phone connected" : "\(host.clientCount) phones connected")
-                            .font(.caption).foregroundStyle(.secondary)
+                    if addresses.isEmpty { Text("No available network").tag("") }
+                }
+                .disabled(host.approvedAddress != nil)
+                Toggle("Current workspace only", isOn: $currentWorkspaceOnly)
+                    .disabled(host.starting || host.invitationPort != nil)
+                if currentWorkspaceOnly {
+                    Text("Phones paired to one workspace have view-only access.").foregroundStyle(.secondary)
+                } else {
+                    Toggle("View only", isOn: $readOnly)
+                        .disabled(host.starting || host.invitationPort != nil)
+                    if !readOnly {
+                        Text("Full control lets this phone run commands with your Mac account’s permissions.")
+                            .foregroundStyle(.secondary)
                     }
                 }
-            } else if host.starting {
-                ProgressView("Starting mobile access…").controlSize(.small)
+                if host.starting {
+                    ProgressView("Creating invitation…").controlSize(.small)
+                } else if host.invitationPort == nil {
+                    Button("Create Invitation") {
+                        host.issueInvitation(access: .init(workspaceID: currentWorkspaceOnly ? workspaceID : nil,
+                                                           readOnly: readOnly), address: address)
+                    }.buttonStyle(.borderedProminent).disabled(address.isEmpty)
+                }
+                if host.waitingForApproval {
+                    TextField("Code shown on your phone", text: $confirmationCode)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { confirm() }
+                    HStack {
+                        Button("Confirm Phone") { confirm() }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(confirmationCode.utf8.count != 6)
+                        Button("Cancel Invitation") { host.cancelInvitation() }
+                    }
+                } else if host.invitationPort != nil {
+                    HStack(alignment: .center, spacing: 15) {
+                        if let qr {
+                            Image(nsImage: qr)
+                                .interpolation(.none)
+                                .resizable()
+                                .scaledToFit()
+                                .padding(10)
+                                .frame(width: 158, height: 158)
+                                .background(.white, in: RoundedRectangle(cornerRadius: 6))
+                                .accessibilityLabel("Mobile pairing QR code")
+                        }
+                        VStack(alignment: .leading, spacing: 8) {
+                            Button(copied ? "Copied" : "Copy Pairing Link") { copyLink() }.disabled(pairing == nil)
+                            Button("Cancel Invitation") { host.cancelInvitation() }
+                        }
+                    }
+                }
+                if !host.devices.isEmpty {
+                    Text("Paired Phones").font(.headline)
+                    ForEach(host.devices) { device in
+                        HStack {
+                            VStack(alignment: .leading) {
+                                Text("Phone paired \(device.pairedAt.formatted(date: .omitted, time: .shortened))")
+                                Text("\(device.access.readOnly ? "View only" : "Full control") · \(device.access.workspaceID == nil ? "All workspaces" : "One workspace")")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Revoke", role: .destructive) { host.revoke(device.id) }
+                        }
+                    }
+                }
             } else {
-                Text("View your Mac terminals and reply to prompts from your phone.")
+                Text(account.identity == nil
+                     ? "View or control terminals from a paired phone while this Mac is unlocked."
+                     : "Enable Mobile Access to show this Mac on phones signed in to your Omnix account.")
                     .foregroundStyle(.secondary)
                 Button("Enable Mobile Access") {
                     refreshAddresses()
-                    deviceSharing.enable()
                     host.start()
                 }
                 .buttonStyle(.borderedProminent)
@@ -76,6 +118,8 @@ struct MobileAccessView: View {
             if let error = host.error {
                 Text(error).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+            Toggle("Connect Tailscale while Omux is open", isOn: $connectTailscale)
+                .help("Omux disconnects Tailscale when it quits if Omux started the connection.")
             if !addresses.contains(where: Self.isPrivateTunnelAddress) {
                 Link("Set Up Tailscale for Access Away from Home",
                      destination: URL(string: "https://tailscale.com/docs/install/mac")!)
@@ -83,11 +127,9 @@ struct MobileAccessView: View {
             }
             Divider()
             HStack {
-                if host.port != nil || host.starting {
+                if host.enabled {
                     Button("Turn Off Mobile Access") {
                         host.stop()
-                        deviceSharing.disable()
-                        Task { await deviceSharing.unpublish(account: account) }
                     }
                 }
                 Spacer()
@@ -96,11 +138,21 @@ struct MobileAccessView: View {
         }
         .padding(22)
         .frame(width: 440)
-        .onAppear { refreshAddresses() }
+        .task {
+            while !Task.isCancelled {
+                refreshAddresses()
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
         .onChange(of: pairing?.link, initial: true) { _, link in
             qr = link.flatMap(Self.makeQR)
             copied = false
         }
+    }
+
+    private func confirm() {
+        host.confirmPairing(code: confirmationCode)
+        confirmationCode = ""
     }
 
     private func copyLink() {

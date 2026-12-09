@@ -72,7 +72,7 @@ The build fetches SwiftTerm through Swift Package Manager. Use `./scripts/build-
 ### Connect a phone
 
 1. On the Mac, open **Mobile Access** and enable sharing.
-2. On the phone, scan the pairing QR code or paste its link. To discover your Mac through your account, sign in to the same Omnix account on both devices.
+2. On the phone, scan the pairing QR code or paste its link. Enter the code shown on the phone in Mobile Access on the Mac.
 3. Select a terminal to read its output and send input.
 
 <p align="center">
@@ -80,7 +80,7 @@ The build fetches SwiftTerm through Swift Package Manager. Use `./scripts/build-
   <img src="docs/screenshots/android-terminal.png" width="240" alt="Android companion showing live terminal output and command input">
 </p>
 
-These screenshots show the Android app paired to the Mac workspace above. For access away from home, keep Omux running on an awake Mac and connect both devices through a reachable private network such as Tailscale. [Mobile access guide](docs/user-guide.md#connect-using-your-omnix-account)
+These screenshots show the Android app paired to the Mac workspace above. For access away from home, keep Omux running on an awake, unlocked Mac and connect both devices through a reachable private network such as Tailscale. [Mobile access guide](docs/user-guide.md#pair-a-phone)
 
 ## Architecture
 
@@ -94,7 +94,7 @@ flowchart LR
     Phone -->|"Optional account discovery"| Directory
 ```
 
-Account discovery locates the Mac. The paired connection exchanges terminal traffic directly. Keep pairing links and QR codes private because a paired device can send commands.
+Account discovery lists available Macs. Pairing is confirmed on the Mac, and each phone authenticates with its own device key. Terminal traffic goes directly between the Mac and phone.
 
 | Component | Source |
 | --- | --- |

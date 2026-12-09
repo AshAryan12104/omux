@@ -98,27 +98,32 @@ Open **Account** in the omux toolbar and select **Sign In with Omnix**. Finish w
 
 The Omnix project is included in the app. If you use a custom Supabase project on the Mac, enable Google sign-in and register the redirect under **Supabase Project Settings**. [Google sign-in setup](https://supabase.com/docs/guides/auth/social-sign-in/auth-google) · [Redirect URLs](https://supabase.com/docs/guides/auth/redirect-urls)
 
-## Connect using your Omnix account
+## Pair a phone
 
-1. On the Mac, open **Account** in omux and select **Sign In with Omnix**.
-2. On the phone, select **Sign In with Omnix** and choose the same account. If one Mac is online, the phone connects automatically. If several Macs are online, choose one.
-3. Select a terminal to view it, send a command, or reply to a prompt.
+1. On the Mac, open **Mobile Access** and choose **Enable Mobile Access**.
+2. Select the local network or Tailscale address the phone can reach. Choose **Current workspace only** for view-only access to that workspace, or choose access to all workspaces. Full control lets the phone run commands with your Mac account’s permissions.
+3. Choose **Create Invitation**. In Omnix on the phone, use **Omux → Add device** to scan the QR code or paste the invitation.
+4. Enter the six-digit code shown on the phone in **Mobile Access** on the Mac. Invitations expire after two minutes.
 
-Both apps save the account session in their platform’s secure credential store. Quitting the app or temporarily losing the network preserves the saved sign-in. Choose **Sign Out** to remove it from that device. If the provider revokes a session, verify the account again to restore access.
+A signed-in account can show available Macs, and pairing still requires the code. Each paired phone has a separate credential. Use **Revoke** beside a phone or **Turn Off Mobile Access** to disconnect it. Locking or signing out of the Mac also stops sharing. Approval and sign-in prompts recognized by Omux require your attention on the Mac.
+
+Update both apps and pair again when moving from the previous pairing protocol.
 
 ### Access away from home
 
-Set up and authorize Tailscale once on both devices. omux detects the Mac’s Tailscale address and publishes it to your account automatically, with local network addresses as fallback. Keep Tailscale active and the Mac awake with omux running and **Mobile Access** enabled. [Connect to devices with Tailscale](https://tailscale.com/docs/how-to/connect-to-devices)
+Set up and authorize Tailscale on both devices. Select the Mac’s Tailscale address before creating the invitation. Keep the Mac awake and unlocked, with Omux running and Mobile Access enabled. [Connect to devices with Tailscale](https://tailscale.com/docs/how-to/connect-to-devices)
 
-### Add a device on another account
+- **Mac:** In **Mobile Access**, enable **Connect Tailscale while Omux is open**. Omux uses the installed Tailscale app and disconnects on quit if it started the connection.
+- **Android:** In **Omux → Account → Remote access**, enable **Connect Tailscale while the app is open**. This requires a configured Tailscale app that supports its automation actions. It disconnects a connection requested by Omnix when the app leaves the foreground. Android shows its VPN indicator while the VPN is active.
+- **iPhone:** In Apple's Shortcuts app, create two **App** automations for Omnix. Run Tailscale **Connect** on **Is Opened** and **Disconnect** on **Is Closed**. Choose **Run Immediately** for each. [Tailscale Shortcuts actions](https://tailscale.com/docs/features/mac-ios-shortcuts/#tailnet-management)
 
-Open **Mobile Access** on the Mac and scan the QR code under **Add Another Device**, or paste its pairing link in the phone app. Choose **Local network** or **Tailscale** under **Networks** based on how the guest phone can reach this Mac. Keep the QR code private. Turning off Mobile Access or quitting omux revokes the sharing session.
+Use this setup on devices where Tailscale is primarily for Omux. Disconnecting Tailscale can interrupt other apps using the same VPN. Always-on VPN and VPN On Demand have their own operating-system settings.
 
 ### Phone previews
 
-With Mobile Access on, start an HTTP dev server on your Mac. In the workspace’s listening ports menu, choose **Share port with paired phones**. On Android, open **Omnix Control → Phone previews** in the Omnix app and choose the port to open it in your phone’s browser. The server can bind to Mac loopback. The connection uses your existing Omux pairing and works wherever that pairing is reachable.
+With a full-control phone already paired, start an HTTP dev server on your Mac. In the workspace’s listening ports menu, choose **Share port with paired phones**. On Android, open **Omnix Control → Phone previews** in the Omnix app and choose the port to open it in your phone’s browser. The server can bind to Mac loopback. The connection uses your existing Omux pairing and works wherever that pairing is reachable.
 
-Shared ports expire after 30 minutes. You can also stop sharing a port from the Mac’s ports menu. In Omnix Control, use **Phone previews → Stop preview** to close the phone’s local connection. Sites that use absolute URLs should use relative URLs for resources that need to stay in the preview.
+Shared ports expire after 30 minutes and must be shared again if the listening service changes. You can also stop sharing a port from the Mac’s ports menu. In Omnix Control, use **Phone previews → Stop preview** to close the phone’s local connection. Sites that use absolute URLs should use relative URLs for resources that need to stay in the preview.
 
 ### Mobile builds
 
