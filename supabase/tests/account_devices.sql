@@ -13,9 +13,8 @@ $$;
 
 set local role authenticated;
 set local "request.jwt.claim.sub" = '25a69e7b-a27d-42c6-81cc-2d9ad19cbc5a';
-insert into public.omux_account_devices (id, name, pairing_links, seen_at) values
-    ('45a69e7b-a27d-42c6-81cc-2d9ad19cbc5a', 'Alice’s Mac',
-     array['fixture-a'], '2000-01-01');
+insert into public.omux_account_devices (id, name, seen_at) values
+    ('45a69e7b-a27d-42c6-81cc-2d9ad19cbc5a', 'Alice’s Mac', '2000-01-01');
 
 do $$
 begin
@@ -30,12 +29,12 @@ set local "request.jwt.claim.sub" = '35a69e7b-a27d-42c6-81cc-2d9ad19cbc5a';
 do $$
 begin
     if exists (select 1 from public.omux_account_devices) then
-        raise exception 'Another account could see a private pairing link';
+        raise exception 'Another account could see a private device record';
     end if;
     begin
-        insert into public.omux_account_devices (id, owner_id, name, pairing_links) values
+        insert into public.omux_account_devices (id, owner_id, name) values
             ('55a69e7b-a27d-42c6-81cc-2d9ad19cbc5a', '25a69e7b-a27d-42c6-81cc-2d9ad19cbc5a',
-             'Forged Mac', array['fixture-c']);
+             'Wrong owner');
         raise exception 'Another account could publish a Mac for this owner';
     exception when insufficient_privilege then
         null;
@@ -43,10 +42,10 @@ begin
 end;
 $$;
 
-insert into public.omux_account_devices (id, owner_id, name, pairing_links) values
+insert into public.omux_account_devices (id, owner_id, name) values
     ('45a69e7b-a27d-42c6-81cc-2d9ad19cbc5a', '35a69e7b-a27d-42c6-81cc-2d9ad19cbc5a',
-     'Bob’s Mac', array['fixture-b'])
-on conflict (owner_id, id) do update set pairing_links = excluded.pairing_links;
+     'Bob’s Mac')
+on conflict (owner_id, id) do update set name = excluded.name;
 
 delete from public.omux_account_devices
 where owner_id = '25a69e7b-a27d-42c6-81cc-2d9ad19cbc5a';

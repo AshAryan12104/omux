@@ -17,6 +17,32 @@ const googleAuth = credentials && new GoogleAuth({
 
 const reply = (status: number) => new Response(null, { status });
 
+const MAX_REQUEST_BYTES = 8 * 1024;
+
+async function boundedJSON(request: Request): Promise<unknown> {
+  const reader = request.body?.getReader();
+  if (!reader) return null;
+  const buffer = new Uint8Array(MAX_REQUEST_BYTES);
+  let length = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value.byteLength > buffer.length - length) {
+        await reader.cancel();
+        return null;
+      }
+      buffer.set(value, length);
+      length += value.byteLength;
+    }
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, length)));
+  } catch {
+    return null;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 Deno.serve(async (request) => {
   if (request.method !== "POST") return reply(405);
   const match = /^Bearer ([^\s]+)$/.exec(request.headers.get("Authorization") ?? "");
@@ -25,32 +51,36 @@ Deno.serve(async (request) => {
   const { data: { user }, error: authError } = await userClient.auth.getUser(match[1]);
   if (authError || !user) return reply(401);
 
-  const body = await request.json().catch(() => null);
-  if (!body || typeof body !== "object") return reply(400);
+  const payload = await boundedJSON(request);
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return reply(400);
+  const body = payload as Record<string, unknown>;
   try {
     if (body.action === "register" || body.action === "unregister") {
       if (typeof body.token !== "string" || !/^[!-~]{20,4096}$/.test(body.token)) return reply(400);
       if (body.action === "register" && !googleAuth) return reply(503);
-      const registrations = admin.from("omux_push_registrations");
-      const { error } = body.action === "register"
-        ? await registrations.upsert({ token: body.token, owner_id: user.id, updated_at: new Date().toISOString() })
-        : await registrations.delete().eq("owner_id", user.id).eq("token", body.token);
+      if (body.action === "register") {
+        const { data, error } = await admin.rpc("omux_register_push", { p_owner: user.id, p_token: body.token });
+        return reply(error ? 503 : data === true ? 204 : 409);
+      }
+      const { error } = await admin.from("omux_push_registrations")
+        .delete().eq("owner_id", user.id).eq("token", body.token);
       return reply(error ? 503 : 204);
     }
     if (body.action !== "send" || ![body.device, body.terminal, body.event]
-        .every((value) => typeof value === "string" && uuid.test(value)) || !statuses.has(body.status)) {
+        .every((value) => typeof value === "string" && uuid.test(value)) || typeof body.status !== "string" || !statuses.has(body.status)) {
       return reply(400);
     }
     if (!googleAuth) return reply(503);
 
-    const accessToken = await googleAuth.getAccessToken();
-    if (!accessToken) return reply(503);
     const { data: registrations, error } = await admin.rpc("omux_claim_push", {
       p_owner: user.id, p_device: body.device, p_event: body.event,
     });
     if (error) return reply(503);
+    if (registrations?.length === 0) return reply(204);
+    const accessToken = await googleAuth.getAccessToken();
+    if (!accessToken) return reply(503);
     const endpoint = `https://fcm.googleapis.com/v1/projects/${credentials.project_id}/messages:send`;
-    const codexAction = body.status === "blocked" && codexActions.has(body.codexAction) ? body.codexAction : null;
+    const codexAction = body.status === "blocked" && typeof body.codexAction === "string" && codexActions.has(body.codexAction) ? body.codexAction : null;
     const results = await Promise.allSettled((registrations ?? []).map(async ({ token }: { token: string }) => {
       const response = await fetch(endpoint, {
         method: "POST",

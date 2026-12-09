@@ -10,7 +10,7 @@ struct OmuxApp: App {
 
     var body: some Scene {
         WindowGroup("omux", id: "workspace", for: UUID.self) { $id in
-            WorkspaceWindowContent(windows: windows, id: id, delegate: delegate)
+            WorkspaceWindowContent(windows: windows, id: id, delegate: delegate, updates: updates)
                 .task { updates.start() }
         } defaultValue: {
             WorkspaceWindows.primaryID
@@ -32,12 +32,14 @@ private struct WorkspaceWindowContent: View {
     let windows: WorkspaceWindows
     let id: UUID
     let delegate: AppDelegate
+    let updates: DesktopUpdates
     @Environment(\.openWindow) private var openWindow
+    @AppStorage(TailscaleSession.preference) private var connectTailscale = false
 
     var body: some View {
         let model = windows.model(for: id)
         let showWindow = openWindow
-        WorkspaceView(model: model, windows: windows, windowID: id)
+        WorkspaceView(model: model, windows: windows, windowID: id, updates: updates)
             .frame(minWidth: 720, minHeight: 460)
             .background(WorkspaceWindowProbe { window in windows.register(window, as: id) })
             .onAppear {
@@ -46,6 +48,7 @@ private struct WorkspaceWindowContent: View {
                     if let manager { showWindow(id: "workspace", value: manager.newWindow()) }
                 }
                 windows.start()
+                delegate.tailscale.update(enabled: connectTailscale)
                 NSApp.setActivationPolicy(.regular)
             }
             .task {
@@ -54,6 +57,8 @@ private struct WorkspaceWindowContent: View {
                 }
             }
             .onChange(of: model.account.identity?.id) { _, _ in windows.updateSharing() }
+            .onChange(of: connectTailscale) { _, enabled in delegate.tailscale.update(enabled: enabled) }
+            .onChange(of: model.mobileAccess.enabled) { _, _ in windows.updateSharing() }
     }
 }
 
@@ -264,16 +269,27 @@ private struct WorkspaceCommands: Commands {
 }
 
 @MainActor
-private final class DesktopUpdates {
-    private lazy var controller: SPUStandardUpdaterController? = {
+@Observable
+final class DesktopUpdates: NSObject, SPUUpdaterDelegate {
+    private(set) var updateAvailable = false
+
+    @ObservationIgnored private lazy var controller: SPUStandardUpdaterController? = {
         guard let value = Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String,
               URL(string: value)?.scheme == "https",
               let key = Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") as? String,
               Data(base64Encoded: key)?.count == 32 else { return nil }
-        return SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+        return SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
     }()
 
     func start() { _ = controller }
+
+    func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
+        updateAvailable = !item.isInformationOnlyUpdate
+    }
+
+    func updaterDidNotFindUpdate(_ updater: SPUUpdater) {
+        updateAvailable = false
+    }
 
     func check() {
         if let controller {
@@ -282,7 +298,11 @@ private final class DesktopUpdates {
             let alert = NSAlert()
             alert.messageText = "Updates are unavailable for this build."
             alert.informativeText = "This build has no signed update feed configured."
-            alert.runModal()
+            alert.addButton(withTitle: "Done")
+            alert.addButton(withTitle: "View Releases")
+            if alert.runModal() == .alertSecondButtonReturn {
+                NSWorkspace.shared.open(URL(string: "https://github.com/bibek200620/omux/releases")!)
+            }
         }
     }
 }
@@ -413,9 +433,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         true
     }
 
+    let tailscale = TailscaleSession()
+
     func applicationWillTerminate(_ notification: Notification) {
         revealHints?.cancel()
         if let shortcutMonitor { NSEvent.removeMonitor(shortcutMonitor) }
         windows?.shutdown()
+        tailscale.stop()
     }
 }

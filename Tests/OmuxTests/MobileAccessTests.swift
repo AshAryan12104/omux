@@ -4,6 +4,76 @@ import Testing
 @testable import Omux
 
 @MainActor
+@Test func invitationsProduceScopedIndependentlyRevocablePhoneCredentials() async throws {
+    let hub = SessionHub()
+    let host = RemoteSessionHost(hub: hub)
+    let first = RemoteTerminalClient()
+    let second = RemoteTerminalClient()
+    let workspace = UUID()
+    let visible = TerminalSessionInfo(id: UUID(), workspaceID: workspace, title: "A",
+        directory: "/tmp", columns: 80, rows: 24, isRunning: true)
+    let privateSession = TerminalSessionInfo(id: UUID(), workspaceID: UUID(), title: "B",
+        directory: "/tmp", columns: 80, rows: 24, isRunning: true)
+    hub.register(visible, screen: { ["visible"] }, write: { _ in Issue.record("View-only phone sent input") })
+    hub.register(privateSession, screen: { ["private"] }, write: { _ in })
+    defer { first.disconnect(); second.disconnect(); host.stop() }
+
+    #expect(!host.enabled)
+    host.issueInvitation(access: .init())
+    #expect(host.invitationPort == nil)
+    host.start()
+    #expect(host.invitationPort == nil)
+    host.issueInvitation(access: .init(workspaceID: workspace))
+    for _ in 0..<60 where host.starting { try await Task.sleep(for: .milliseconds(20)) }
+    let invitation = try #require(host.pairing(for: "127.0.0.1"))
+    let credential = try await pair(first, to: invitation, on: host)
+    let device = try #require(host.devices.first)
+    #expect(invitation.isInvitation && !credential.isInvitation)
+    #expect(invitation.key != credential.key)
+    #expect(host.pairing(for: "127.0.0.1") == nil)
+    #expect(try await first.sessions().map(\.id) == [visible.id])
+    #expect(try await first.screen(for: visible.id).lines == ["visible"])
+    await #expect(throws: RemoteSessionError.self) { try await first.screen(for: privateSession.id) }
+    await #expect(throws: RemoteSessionError.self) { try await first.send(Data([13]), to: visible.id) }
+
+    host.issueInvitation(access: .init(readOnly: false))
+    for _ in 0..<60 where host.starting { try await Task.sleep(for: .milliseconds(20)) }
+    let secondCredential = try await pair(second, to: #require(host.pairing(for: "127.0.0.1")), on: host)
+    #expect(credential.key != secondCredential.key)
+    host.revoke(device.id)
+    await #expect(throws: (any Error).self) { try await first.sessions() }
+    #expect(try await second.sessions().count == 2)
+    #expect(host.devices.count == 1)
+}
+
+@MainActor
+@Test func cancellingTheOnlyInvitationUnlocksNetworkSelection() async throws {
+    let host = RemoteSessionHost(hub: SessionHub())
+    host.start()
+    defer { host.stop() }
+
+    host.issueInvitation(access: .init())
+    #expect(host.approvedAddress == "127.0.0.1")
+    host.cancelInvitation()
+    #expect(host.approvedAddress == nil)
+    #expect(host.enabled)
+}
+
+@MainActor
+@Test func anUnusedInvitationExpires() async throws {
+    let host = RemoteSessionHost(hub: SessionHub(), invitationLifetime: .seconds(4))
+    defer { host.stop() }
+    host.start()
+    host.issueInvitation(access: .init())
+    for _ in 0..<60 where host.starting { try await Task.sleep(for: .milliseconds(20)) }
+    _ = try #require(host.pairing(for: "127.0.0.1"))
+    try await Task.sleep(for: .seconds(4))
+    #expect(host.enabled)
+    #expect(host.pairing(for: "127.0.0.1") == nil)
+    #expect(host.devices.isEmpty)
+}
+
+@MainActor
 @Test func pairedClientCanAnswerAShellPromptAndHostCanRevokeAccess() async throws {
     let hub = SessionHub()
     let host = RemoteSessionHost(hub: hub)
@@ -16,6 +86,7 @@ import Testing
     }
 
     host.start()
+    host.issueInvitation(access: .init(readOnly: false))
     for _ in 0..<60 where host.starting {
         try await Task.sleep(for: .milliseconds(30))
     }
@@ -28,8 +99,11 @@ import Testing
     await #expect(throws: (any Error).self) { try await unpaired.connect(to: mismatched) }
     #expect(host.clientCount == 0)
 
-    try await client.connect(to: SessionPairing(link: pairing.link))
+    let credential = try await pair(client, to: SessionPairing(link: pairing.link), on: host)
     #expect(try await client.sessions().map(\.id) == [session.id])
+    #expect(host.clientCount == 1)
+    let otherPhone = RemoteTerminalClient()
+    await #expect(throws: (any Error).self) { try await otherPhone.connect(to: credential) }
     #expect(host.clientCount == 1)
     session.view.feed(text: "\u{1b}[2J\u{1b}[H\u{1b}[31mred \u{1b}[38;2;25;140;203m🐈\u{1b}[0m")
     let colored = try await client.screen(for: session.id, includeAppearance: true)
@@ -50,7 +124,7 @@ import Testing
     try await client.reply(Data("yes\r".utf8), to: session.id, attention: attention, replyID: receipt)
     #expect(try await screenContains("PHONE_REPLY=yes", client: client, session: session.id))
     client.disconnect()
-    try await client.connect(to: pairing)
+    try await client.connect(to: credential)
     #expect(try await client.acceptedReply(to: session.id, attention: attention, replyID: receipt))
     try await client.reply(Data("duplicate\r".utf8), to: session.id, attention: attention, replyID: receipt)
     await #expect(throws: RemoteSessionError.self) {
@@ -104,10 +178,13 @@ private func screenContains(_ text: String, client: RemoteTerminalClient, sessio
     }
     hub.register(other, screen: { [] }, write: { _ in })
     host.start()
+    host.issueInvitation(access: .init(readOnly: false))
     for _ in 0..<60 where host.starting { try await Task.sleep(for: .milliseconds(30)) }
     let pairing = try #require(host.pairing(for: "127.0.0.1"))
-    try await client.connect(to: pairing)
-    try await otherClient.connect(to: pairing)
+    try await pair(client, to: pairing, on: host)
+    host.issueInvitation(access: .init(readOnly: false))
+    for _ in 0..<60 where host.starting { try await Task.sleep(for: .milliseconds(30)) }
+    try await pair(otherClient, to: #require(host.pairing(for: "127.0.0.1")), on: host)
     let sessions = try await client.sessions()
     #expect(sessions.first(where: { $0.id == terminal.id })?.supportsAttachments == true)
     #expect(sessions.first(where: { $0.id == other.id })?.supportsAttachments == nil)
@@ -154,8 +231,17 @@ private func screenContains(_ text: String, client: RemoteTerminalClient, sessio
     defer { client.disconnect(); host.stop(); session.close() }
 
     host.start()
+    host.issueInvitation(access: .init(readOnly: false))
     for _ in 0..<60 where host.starting { try await Task.sleep(for: .milliseconds(30)) }
-    try await client.connect(to: #require(host.pairing(for: "127.0.0.1")))
+    try await pair(client, to: #require(host.pairing(for: "127.0.0.1")), on: host)
+
+    session.reportAgentEvent(.init(provider: .claude, kind: .permission,
+                                   sessionID: UUID().uuidString, directory: nil))
+    #expect(try await client.sessions().first?.requiresMacReview == true)
+    await #expect(throws: RemoteSessionError.self) { try await client.screen(for: session.id) }
+    await #expect(throws: RemoteSessionError.self) { try await client.send(Data([13]), to: session.id) }
+    session.reportActivity(.working)
+    #expect(try await client.sessions().first?.requiresMacReview == nil)
 
     session.view.feed(text: "\u{1b}]7501;state=blocked:app=other:kind=question\u{1b}\\")
     #expect(hub.sessions.first?.attentionID == nil)
@@ -180,6 +266,11 @@ private func screenContains(_ text: String, client: RemoteTerminalClient, sessio
     let permission = try #require(try await client.sessions().first)
     #expect(permission.codexAction == .permission)
     #expect(permission.attentionID != token)
+    await #expect(throws: RemoteSessionError.self) { try await client.screen(for: session.id) }
+    await #expect(throws: RemoteSessionError.self) { try await client.send(Data([13]), to: session.id) }
+    await #expect(throws: RemoteSessionError.self) {
+        try await client.request(.attachmentStart, sessionID: session.id, attachmentName: "document.txt")
+    }
     await #expect(throws: RemoteSessionError.self) {
         try await client.request(.input, sessionID: session.id, bytes: Data([13]), attentionID: token)
     }
@@ -207,21 +298,38 @@ private func screenContains(_ text: String, client: RemoteTerminalClient, sessio
     let client = RemoteTerminalClient()
     defer { client.disconnect(); host.stop() }
     host.start()
+    host.issueInvitation(access: .init(readOnly: false))
     for _ in 0..<60 where host.starting { try await Task.sleep(for: .milliseconds(30)) }
 
     let pairing = try #require(host.pairing(for: "127.0.0.1"))
-    try await client.connect(to: pairing)
+    let credential = try await pair(client, to: pairing, on: host)
     #expect(try await client.request(.previewList).previewPorts == [])
     await #expect(throws: RemoteSessionError.self) {
         try await client.request(.previewOpen, previewPort: 3_000)
     }
 
-    host.sharePreview(3_000)
-    host.sharePreview(pairing.port)
+    host.sharePreview(3_000) { true }
+    host.sharePreview(credential.port) { true }
     #expect(try await client.request(.previewList).previewPorts == [3_000])
     host.stopPreview(3_000)
     #expect(try await client.request(.previewList).previewPorts == [])
     await #expect(throws: RemoteSessionError.self) {
         try await client.request(.previewOpen, previewPort: 3_000)
+    }
+}
+
+
+@MainActor
+@discardableResult
+func pair(_ client: RemoteTerminalClient, to invitation: SessionPairing, on host: RemoteSessionHost) async throws -> SessionPairing {
+    try await client.connect(to: invitation) { code in
+        Task {
+            for _ in 0..<100 where !host.waitingForApproval {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            host.confirmPairing(code: code == "000000" ? "000001" : "000000")
+                    #expect(host.waitingForApproval)
+            host.confirmPairing(code: code)
+        }
     }
 }

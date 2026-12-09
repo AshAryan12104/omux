@@ -14,7 +14,6 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.SystemClock;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.text.Editable;
@@ -51,7 +50,6 @@ import org.json.JSONException;
 import java.io.IOException;
 import java.io.File;
 import java.net.SocketTimeoutException;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -104,13 +102,9 @@ public final class MainActivity extends ComponentActivity {
     private OmnixAccount account;
     private OmnixAccount.Session accountSession;
     private List<OmnixAccount.Mac> macs = Collections.emptyList();
-    private OmnixAccount.Mac attemptedMac;
-    private long attemptedAt;
-    private boolean retryAccountConnection;
     private boolean accountConnecting;
     private boolean checkingAccount;
     private boolean verifyingAccount;
-    private boolean accountConnection;
     private String accountError;
     private TerminalClient client;
     private boolean connected;
@@ -132,11 +126,13 @@ public final class MainActivity extends ComponentActivity {
     private TextView output;
     private ScrollView outputScroll;
     private Button send;
+    private String pairingCode;
     private LinearLayout keys;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        TailscaleSession.install(this);
         getOnBackPressedDispatcher().addCallback(this, back);
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
         store = new PairingStore(this);
@@ -169,7 +165,7 @@ public final class MainActivity extends ComponentActivity {
     @Override
     protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
-        state.putBoolean("guestConnected", connected && !accountConnection);
+        state.putBoolean("guestConnected", connected);
         state.putString("terminal", currentId);
     }
 
@@ -179,7 +175,6 @@ public final class MainActivity extends ComponentActivity {
         active = true;
         if (connected) scheduleRefresh(0);
         else {
-            attemptedMac = null;
             scheduleDiscovery(0);
         }
     }
@@ -214,6 +209,9 @@ public final class MainActivity extends ComponentActivity {
         page("omux", "Account", this::showAccount);
         LinearLayout form = scrollingContent();
         pageHeading(form, "Devices", "Connect to a Mac or add another device.");
+        if (client != null && pairingCode != null) {
+            place(form, label("Enter this code in Mobile Access on your Mac: " + pairingCode, 19, SECONDARY), 12);
+        }
         if (client != null) {
             place(form, label("Connecting…", 15, SECONDARY), 24);
             place(form, button("Cancel", false, () -> disconnect(null)), 8);
@@ -232,13 +230,7 @@ public final class MainActivity extends ComponentActivity {
                 place(form, button("Refresh devices", false, this::discoverDevices), 12);
             }
             for (OmnixAccount.Mac mac : macs) {
-                place(form, deviceRow(mac.name(), "Omnix account", () -> {
-                    if (!accountSession.userID().isEmpty()) {
-                        getSharedPreferences("omux-devices", MODE_PRIVATE).edit()
-                                .putString(accountSession.userID(), mac.id()).apply();
-                    }
-                    connectMac(mac);
-                }), 8);
+                place(form, deviceRow(mac.name(), "Ready to pair", this::showAddDevice), 8);
             }
         }
         if (client == null && remembered && !pairingLink.isEmpty()) {
@@ -338,50 +330,39 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void connect() {
-        connectLinks(Collections.singletonList(pairingLink), true);
-    }
-
-    private void connectLinks(List<String> links, boolean remember) {
         if (client != null || accountConnecting) return;
-        List<Pairing> candidates = new ArrayList<>();
-        for (String link : links) {
-            try {
-                candidates.add(Pairing.parse(link));
-            } catch (IllegalArgumentException ignored) {
-                // Skip an invalid route and try the next one.
-            }
-        }
-        if (candidates.isEmpty()) {
-            connectionError = "Use the pairing link shown in Mobile Access on your Mac.";
+        Pairing pairing;
+        try {
+            pairing = Pairing.parse(pairingLink);
+        } catch (IllegalArgumentException error) {
+            connectionError = "Use the pairing invitation shown in Mobile Access on your Mac.";
             showPairing();
             return;
         }
         connectionError = null;
-        retryAccountConnection = !remember;
-        connectCandidate(candidates, 0, remember);
-    }
-
-    private void connectCandidate(List<Pairing> candidates, int index, boolean remember) {
-        String requestedLink = pairingLink;
+        pairingCode = null;
         TerminalClient attempt = new TerminalClient();
         client = attempt;
         showPairing();
         network.execute(() -> {
             try {
-                attempt.connect(candidates.get(index));
+                Pairing credential = attempt.connect(pairing, code -> runOnUiThread(() -> {
+                    if (client != attempt || isFinishing()) return;
+                    pairingCode = code;
+                    showPairing();
+                }));
                 List<TerminalClient.Terminal> list = attempt.sessions();
                 runOnUiThread(() -> {
                     if (client != attempt) return;
-                    if (remember) {
-                        if (store.save(requestedLink)) {
-                            remembered = true;
-                        } else {
-                            android.widget.Toast.makeText(this, "This pairing could not be saved.", android.widget.Toast.LENGTH_LONG).show();
-                        }
+                    pairingLink = credential.link();
+                    if (store.save(pairingLink)) {
+                        remembered = true;
+                    } else {
+                        android.widget.Toast.makeText(this, "This pairing could not be saved.", android.widget.Toast.LENGTH_LONG).show();
                     }
+                    pairingCode = null;
                     terminals = list;
                     connected = true;
-                    accountConnection = !remember;
                     if (selectedTerminal() == null) currentId = null;
                     if (currentId == null) showTerminals();
                     else showTerminal();
@@ -390,13 +371,8 @@ public final class MainActivity extends ComponentActivity {
             } catch (IOException | JSONException error) {
                 attempt.close();
                 runOnUiThread(() -> {
-                    if (client != attempt) return;
-                    if (index + 1 < candidates.size()) {
-                        connectCandidate(candidates, index + 1, remember);
-                    } else {
-                        disconnect(remember
-                                ? "Couldn’t connect. Check the network and pair again from Mobile Access."
-                                : "Can’t reach this Mac. Check Tailscale or connect to the same Wi-Fi.");
+                    if (client == attempt) {
+                        disconnect("Couldn’t connect. Check the network and create a new invitation in Mobile Access.");
                     }
                 });
             }
@@ -422,6 +398,12 @@ public final class MainActivity extends ComponentActivity {
         if (accountError != null) place(form, label(accountError, 14, SECONDARY), 12);
         place(form, heading("Remote access", 18), 24);
         place(form, button("Open Tailscale", false, this::openTailscale), 8);
+        Switch followTailscale = new Switch(this);
+        followTailscale.setText("Connect Tailscale while the app is open");
+        followTailscale.setMinHeight(dp(48));
+        followTailscale.setChecked(TailscaleSession.enabled(this));
+        followTailscale.setOnCheckedChangeListener((button, checked) -> TailscaleSession.setEnabled(this, checked));
+        place(form, followTailscale, 12);
         place(form, button("Terminal preferences", false, this::showTerminalPreferences), 8);
         place(form, button("Check for updates", false, this::checkForAppUpdates), 8);
         if (accountSession != null) {
@@ -597,7 +579,6 @@ public final class MainActivity extends ComponentActivity {
                     accountSession = session;
                     accountConnecting = false;
                     verifyingAccount = false;
-                    attemptedMac = null;
                     macs = Collections.emptyList();
                     showPairing();
                     scheduleDiscovery(0);
@@ -626,7 +607,6 @@ public final class MainActivity extends ComponentActivity {
         }
         accountSession = null;
         macs = Collections.emptyList();
-        attemptedMac = null;
         accountError = null;
         verifyingAccount = false;
         store.forget();
@@ -695,44 +675,17 @@ public final class MainActivity extends ComponentActivity {
                     macs = expected;
                 }
                 boolean editing = linkField != null && linkField.hasFocus();
-                if (active && !editing && client == null && panel == Panel.DEVICES) {
-                    OmnixAccount.Mac favorite = preferredMac();
-                    boolean ready = favorite != null && (!favorite.equals(attemptedMac)
-                            || (retryAccountConnection && SystemClock.elapsedRealtime() - attemptedAt >= 15_000));
-                    if (found != null && ready) {
-                        connectMac(favorite);
-                    } else if (changed) {
-                        showPairing();
-                    }
-                }
+                if (active && !editing && client == null && panel == Panel.DEVICES && changed) showPairing();
                 scheduleDiscovery(8000);
             });
         });
     }
 
-    private OmnixAccount.Mac preferredMac() {
-        if (macs.size() == 1) return macs.get(0);
-        if (accountSession == null || accountSession.userID().isEmpty()) return null;
-        String saved = getSharedPreferences("omux-devices", MODE_PRIVATE).getString(accountSession.userID(), "");
-        for (OmnixAccount.Mac mac : macs) {
-            if (mac.id().equals(saved)) return mac;
-        }
-        return null;
-    }
-
-    private void connectMac(OmnixAccount.Mac mac) {
-        attemptedMac = mac;
-        attemptedAt = SystemClock.elapsedRealtime();
-        connectLinks(mac.links(), false);
-    }
-
     private void disconnect(String error) {
-        if (error == null) retryAccountConnection = false;
         handler.removeCallbacks(refresh);
         if (client != null) client.close();
         client = null;
         connected = false;
-        accountConnection = false;
         refreshing = false;
         sending = false;
         currentId = null;
@@ -952,6 +905,8 @@ public final class MainActivity extends ComponentActivity {
         TerminalClient.Terminal terminal = selectedTerminal();
         if (terminal == null) {
             output.setText("Terminal closed.");
+        } else if (requiresMac(terminal)) {
+            output.setText("Review this permission or sign-in request on your Mac.");
         } else {
             title.setText(terminal.title());
             if (screen != null && !TextUtils.equals(output.getText(), screen)) {
@@ -962,11 +917,19 @@ public final class MainActivity extends ComponentActivity {
         }
         boolean running = terminal != null && terminal.running();
         if (!running) showInputStatus(terminal == null ? "This terminal is no longer available." : "Shell exited.");
-        send.setEnabled(running && !sending);
-        input.setEnabled(running);
+        else if (client != null && client.isViewOnly()) showInputStatus("View-only access");
+        else if (requiresMac(terminal)) showInputStatus("This request requires your Mac.");
+        boolean writable = running && client != null && !client.isViewOnly() && !requiresMac(terminal);
+        send.setEnabled(writable && !sending);
+        input.setEnabled(writable);
         for (int index = 0; index < keys.getChildCount(); index++) {
-            keys.getChildAt(index).setEnabled(running && !sending);
+            keys.getChildAt(index).setEnabled(writable && !sending);
         }
+    }
+
+    private static boolean requiresMac(TerminalClient.Terminal terminal) {
+        return terminal != null && (terminal.requiresMacReview()
+                || "permission".equals(terminal.codexAction()) || "auth".equals(terminal.codexAction()));
     }
 
     private void showInputStatus(String message) {
@@ -988,7 +951,8 @@ public final class MainActivity extends ComponentActivity {
     private void submit(String value, TerminalDrafts.Draft draft) {
         TerminalClient attempt = client;
         TerminalClient.Terminal terminal = selectedTerminal();
-        if (attempt == null || terminal == null || !terminal.running() || sending || input == null) return;
+        if (attempt == null || attempt.isViewOnly() || terminal == null || !terminal.running()
+                || requiresMac(terminal) || sending || input == null) return;
         sending = true;
         showInputStatus(null);
         updateTerminal(null);

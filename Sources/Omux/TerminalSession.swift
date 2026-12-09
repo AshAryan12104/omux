@@ -5,6 +5,56 @@ import OmuxSessions
 @preconcurrency import SwiftTerm
 
 final class ShellView: LocalProcessTerminalView {
+    private lazy var clipboardRestrictedDelegate = ClipboardRestrictedDelegate(view: self)
+
+    func restrictClipboard() {
+        terminalDelegate = clipboardRestrictedDelegate
+    }
+
+    @MainActor
+    private final class ClipboardRestrictedDelegate: @preconcurrency TerminalViewDelegate {
+        private weak var view: ShellView?
+
+        init(view: ShellView) { self.view = view }
+
+        func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
+            view?.sizeChanged(source: source, newCols: newCols, newRows: newRows)
+        }
+
+        func setTerminalTitle(source: TerminalView, title: String) {
+            view?.setTerminalTitle(source: source, title: title)
+        }
+
+        func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {
+            view?.hostCurrentDirectoryUpdate(source: source, directory: directory)
+        }
+
+        func send(source: TerminalView, data: ArraySlice<UInt8>) {
+            view?.send(source: source, data: data)
+        }
+
+        func scrolled(source: TerminalView, position: Double) {
+            view?.scrolled(source: source, position: position)
+        }
+
+        func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
+            view?.requestOpenLink(source: source, link: link, params: params)
+        }
+
+        func bell(source: TerminalView) {
+            view?.bell(source: source)
+        }
+
+        func rangeChanged(source: TerminalView, startY: Int, endY: Int) {
+            view?.rangeChanged(source: source, startY: startY, endY: endY)
+        }
+
+        // Explicit keyboard and menu copy/paste is handled by TerminalView.
+        func clipboardRead(source: TerminalView) -> Data? { nil }
+        func clipboardCopy(source: TerminalView, content: Data) {}
+        func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {}
+    }
+
     var onOutput: ((ArraySlice<UInt8>) -> Void)?
     var onFocus: (() -> Void)?
     var onBell: (() -> Void)?
@@ -199,6 +249,7 @@ final class TerminalSession: Identifiable, @preconcurrency LocalProcessTerminalV
     private(set) var exitCode: Int32?
     private(set) var activity: TerminalActivity?
     private var attentionID: UUID?
+    private var agentPermissionPending = false
     private var codexAction: CodexActionKind?
     private var codexProgramActivity: TerminalActivity?
     private var codexProgramAction: CodexActionKind?
@@ -227,6 +278,7 @@ final class TerminalSession: Identifiable, @preconcurrency LocalProcessTerminalV
         shell = FileManager.default.isExecutableFile(atPath: configured) ? configured : "/bin/zsh"
         title = saved?.title ?? self.connection?.title ?? URL(fileURLWithPath: shell).lastPathComponent
         view = ShellView(frame: NSRect(x: 0, y: 0, width: 680, height: 400))
+        view.restrictClipboard()
         view.acceptsLocalAttachments = self.connection?.sshEndpoint == nil
         view.font = .monospacedSystemFont(ofSize: CGFloat(TerminalPreferences.fontSize), weight: .regular)
         let defaults = UserDefaults.standard
@@ -281,7 +333,7 @@ final class TerminalSession: Identifiable, @preconcurrency LocalProcessTerminalV
         hub.register(info, screen: { [weak self] in self?.screen() ?? [] }, appearance: { [weak self] in
             guard let self else { return nil }
             return TerminalScreenColors.capture(self.view, profile: self.terminalProfile)
-        }, attach: self.connection?.sshEndpoint == nil ? { [weak self] file in
+        }, scrollback: { [weak self] in self?.remoteScrollback() ?? [] }, attach: self.connection?.sshEndpoint == nil ? { [weak self] file in
             self?.view.insertAttachmentPaths([file]) == true
         } : nil, write: { [weak self] bytes in
             self?.send(bytes)
@@ -293,17 +345,34 @@ final class TerminalSession: Identifiable, @preconcurrency LocalProcessTerminalV
                                           columns: columns, rows: rows, isRunning: isRunning,
                                           activity: activity, attentionID: attentionID)
         session.codexAction = codexAction
+        session.requiresMacReview = agentPermissionPending ? true : nil
         return session
     }
 
     private func screen() -> [String] {
         let terminal = view.getTerminal()
-        return (0..<terminal.rows).map { index in
-            terminal.getLine(row: index)?.translateToString(
-                trimRight: true, skipNullCellsFollowingWide: true,
-                characterProvider: { terminal.getCharacter(for: $0) }
-            ).replacingOccurrences(of: "\u{0}", with: " ") ?? ""
+        return (0..<terminal.rows).map { text(of: terminal.getLine(row: $0), in: terminal) }
+    }
+
+    private func text(of line: BufferLine?, in terminal: Terminal) -> String {
+        line?.translateToString(trimRight: true, skipNullCellsFollowingWide: true,
+                                characterProvider: { terminal.getCharacter(for: $0) })
+            .replacingOccurrences(of: "\u{0}", with: " ") ?? ""
+    }
+
+    private func remoteScrollback() -> [String] {
+        let terminal = view.getTerminal()
+        guard !terminal.isCurrentBufferAlternate else { return [] }
+        let visibleStart = terminal.getTopVisibleRow()
+        var lines: [String] = []
+        var remainingBytes = 64 * 1024
+        for row in (max(0, visibleStart - 400)..<visibleStart).reversed() {
+            let value = text(of: terminal.bufferLine(atRow: row), in: terminal)
+            remainingBytes -= value.utf8.count + 1
+            if remainingBytes < 0 { break }
+            lines.append(value)
         }
+        return lines.reversed()
     }
 
     func showFind(query: String? = nil) {
@@ -366,6 +435,7 @@ final class TerminalSession: Identifiable, @preconcurrency LocalProcessTerminalV
 
     func reportAgentEvent(_ event: AgentHookEvent) {
         if event.provider == .codex && codexProgramActivity != nil { return }
+        agentPermissionPending = event.kind == .permission
         reportActivity(event.kind.activity, newEvent: true)
     }
 
@@ -408,6 +478,7 @@ final class TerminalSession: Identifiable, @preconcurrency LocalProcessTerminalV
     }
 
     func reportActivity(_ activity: TerminalActivity?, newEvent: Bool = false) {
+        if activity != .blocked { agentPermissionPending = false }
         if activity != self.activity || newEvent {
             switch activity {
             case .blocked, .done, .error: attentionID = UUID()

@@ -85,14 +85,16 @@ public struct BrowserSignInAttempt: Sendable {
         URL(string: "\(callbackScheme)://auth/callback/\(id.uuidString.lowercased())")!
     }
 
-    public func authorizationURL(for project: SupabaseProject) -> URL {
+    public func authorizationURL(for project: SupabaseProject, chooseAccount: Bool = false) -> URL {
         let challenge = Data(SHA256.hash(data: Data(verifier.utf8))).base64URL
-        return project.endpoint("authorize", query: [
+        var query = [
             URLQueryItem(name: "provider", value: "google"),
             URLQueryItem(name: "redirect_to", value: callback.absoluteString),
             URLQueryItem(name: "code_challenge", value: challenge),
             URLQueryItem(name: "code_challenge_method", value: "s256")
-        ])
+        ]
+        if chooseAccount { query.append(URLQueryItem(name: "prompt", value: "select_account")) }
+        return project.endpoint("authorize", query: query)
     }
 
     public func result(from url: URL, now: Date = .now) -> Result? {
@@ -134,6 +136,18 @@ public enum BrowserAuthError: LocalizedError {
         case .keychain: "omux couldn’t access the macOS Keychain."
         case .sessionEnded: "Your saved Omnix session has expired or been revoked."
         }
+    }
+}
+
+// Internal signal used to retry a presence write against the older directory schema.
+enum DeviceDirectoryError: Error {
+    case legacyPresenceSchema
+
+    static func matches(_ data: Data, status: Int) -> Bool {
+        struct Failure: Decodable { let code: String; let message: String }
+        guard status == 400, let error = try? JSONDecoder().decode(Failure.self, from: data) else { return false }
+        return (error.code == "23502" && error.message.contains("column \"pairing_links\""))
+            || (error.code == "23514" && error.message.contains("\"omux_account_devices_pairing_links_check\""))
     }
 }
 
@@ -218,7 +232,7 @@ public struct SupabaseAuthAPI: Sendable {
     }
 
     func request(_ url: URL, method: String = "GET", token: String? = nil, body: Data? = nil,
-                 preference: String? = nil, refreshing: Bool = false) async throws -> Data {
+                 preference: String? = nil, refreshing: Bool = false, detectLegacyDirectory: Bool = false) async throws -> Data {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.httpBody = body
@@ -229,6 +243,9 @@ public struct SupabaseAuthAPI: Sendable {
         let (data, response) = try await fetch(request)
         guard let response = response as? HTTPURLResponse else { throw BrowserAuthError.invalidResponse }
         if !(200..<300).contains(response.statusCode) {
+            if detectLegacyDirectory, DeviceDirectoryError.matches(data, status: response.statusCode) {
+                throw DeviceDirectoryError.legacyPresenceSchema
+            }
             if refreshing, let failure = try? JSONDecoder().decode(AuthFailure.self, from: data),
                ["refresh_token_already_used", "refresh_token_not_found", "session_expired", "session_not_found"]
                    .contains(failure.error_code) {

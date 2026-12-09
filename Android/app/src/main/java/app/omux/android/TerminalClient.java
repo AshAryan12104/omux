@@ -1,5 +1,9 @@
 package app.omux.android;
 
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+
+import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.bouncycastle.tls.BasicTlsPSKIdentity;
 import org.bouncycastle.tls.CipherSuite;
 import org.bouncycastle.tls.PSKTlsClient;
@@ -20,7 +24,14 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.KeyPairGenerator;
+import java.security.KeyStore;
 import java.security.SecureRandom;
+import java.security.Signature;
+import java.security.spec.ECGenParameterSpec;
+import java.util.Locale;
+import java.util.function.Consumer;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
@@ -29,20 +40,90 @@ import java.util.UUID;
 final class TerminalClient implements Closeable {
     private static final int TIMEOUT_MS = 8000;
     private static final int FRAME_LIMIT = 1_048_576;
-    private final Socket socket = new Socket();
+    private volatile Socket socket = new Socket();
+    private boolean closed;
+    private static final String KEY_ALIAS = "omux-device-proof-v2";
+    // Network.framework supplies an empty exporter context. TLS 1.2 distinguishes it from an absent context.
+    private static final byte[] EXPORTER_CONTEXT = new byte[0];
+    private static final String PROOF_LABEL = "EXPORTER-omux-device-proof-v2";
+    private static final String CONFIRMATION_LABEL = "EXPORTER-omux-pairing-confirmation-v2";
+    private byte[] proof;
+    private String pairingCode;
+    private boolean viewOnly = true;
     private InputStream input;
     private OutputStream output;
 
-    record Terminal(String id, String title, String directory, boolean running) {}
+    record Terminal(String id, String title, String directory, boolean running,
+                    String codexAction, boolean requiresMacReview) {}
 
-    void connect(Pairing pairing) throws IOException {
+    Pairing connect(Pairing pairing) throws IOException, JSONException {
+        return connect(pairing, code -> {});
+    }
+
+    Pairing connect(Pairing pairing, Consumer<String> onPairingCode) throws IOException, JSONException {
+        try {
+            KeyStore.PrivateKeyEntry identity = deviceIdentity();
+            establish(socket, pairing);
+            Pairing credential = pairing;
+            if (pairing.invitation()) {
+                onPairingCode.accept(pairingCode);
+                socket.setSoTimeout(125_000);
+                byte[] publicKey = SubjectPublicKeyInfo.getInstance(identity.getCertificate().getPublicKey().getEncoded())
+                        .getPublicKeyData().getBytes();
+                JSONObject reply = request("redeem", null, Base64.getEncoder().encodeToString(publicKey));
+                String encoded = reply.getString("pairingKey");
+                int port = reply.getInt("pairingPort");
+                if (port < 1 || port > 65535 || !encoded.matches("[A-Za-z0-9+/]{43}=")) {
+                    throw new IOException("Invalid pairing response.");
+                }
+                credential = new Pairing(pairing.host(), port, Base64.getDecoder().decode(encoded), false);
+                Socket next;
+                synchronized (this) {
+                    if (closed) throw new IOException("Pairing was cancelled.");
+                    socket.close();
+                    next = new Socket();
+                    socket = next;
+                }
+                establish(next, credential);
+            }
+            Signature signature = Signature.getInstance("SHA256withECDSA");
+            signature.initSign(identity.getPrivateKey());
+            signature.update(proof);
+            JSONObject authentication = request("authenticate", null, Base64.getEncoder().encodeToString(signature.sign()));
+            if (!authentication.getBoolean("accepted")) throw new IOException("The Mac rejected this device.");
+            viewOnly = authentication.optBoolean("viewOnly", true);
+            return credential;
+        } catch (GeneralSecurityException error) {
+            throw new IOException("The phone couldn’t access its Omux pairing key.", error);
+        }
+    }
+
+    boolean isViewOnly() { return viewOnly; }
+
+    private static synchronized KeyStore.PrivateKeyEntry deviceIdentity() throws GeneralSecurityException, IOException {
+        KeyStore store = KeyStore.getInstance("AndroidKeyStore");
+        store.load(null);
+        if (!store.containsAlias(KEY_ALIAS)) {
+            KeyPairGenerator generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore");
+            generator.initialize(new KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_SIGN)
+                    .setAlgorithmParameterSpec(new ECGenParameterSpec("secp256r1"))
+                    .setDigests(KeyProperties.DIGEST_SHA256)
+                    .build());
+            generator.generateKeyPair();
+        }
+        KeyStore.Entry entry = store.getEntry(KEY_ALIAS, null);
+        if (entry instanceof KeyStore.PrivateKeyEntry key) return key;
+        throw new GeneralSecurityException("Device key unavailable");
+    }
+
+    private void establish(Socket socket, Pairing pairing) throws IOException {
         socket.connect(new InetSocketAddress(pairing.host(), pairing.port()), TIMEOUT_MS);
         socket.setSoTimeout(TIMEOUT_MS);
         socket.setTcpNoDelay(true);
 
         TlsClientProtocol tls = new TlsClientProtocol(socket.getInputStream(), socket.getOutputStream());
         tls.connect(new PSKTlsClient(new BcTlsCrypto(new SecureRandom()),
-                new BasicTlsPSKIdentity("omux-mobile-v1", pairing.key())) {
+                new BasicTlsPSKIdentity("omux-mobile-v2", pairing.key())) {
             @Override
             protected ProtocolVersion[] getSupportedVersions() {
                 return ProtocolVersion.TLSv12.only();
@@ -50,7 +131,17 @@ final class TerminalClient implements Closeable {
 
             @Override
             protected int[] getSupportedCipherSuites() {
-                return new int[] {CipherSuite.TLS_PSK_WITH_AES_128_GCM_SHA256};
+                return new int[] {CipherSuite.TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256};
+            }
+
+            @Override
+            public void notifyHandshakeComplete() throws IOException {
+                super.notifyHandshakeComplete();
+                proof = context.exportKeyingMaterial(PROOF_LABEL, EXPORTER_CONTEXT, 32);
+                byte[] digits = context.exportKeyingMaterial(CONFIRMATION_LABEL, EXPORTER_CONTEXT, 4);
+                long value = 0;
+                for (byte digit : digits) value = (value << 8) | (digit & 255L);
+                pairingCode = String.format(Locale.ROOT, "%06d", value % 1_000_000);
             }
         });
 
@@ -65,7 +156,8 @@ final class TerminalClient implements Closeable {
             JSONObject item = items.getJSONObject(index);
             String title = item.getString("title");
             terminals.add(new Terminal(item.getString("id"), title.isEmpty() ? "Terminal" : title,
-                    item.getString("directory"), item.getBoolean("isRunning")));
+                    item.getString("directory"), item.getBoolean("isRunning"),
+                    item.optString("codexAction", ""), item.optBoolean("requiresMacReview")));
         }
         return terminals;
     }
@@ -111,7 +203,8 @@ final class TerminalClient implements Closeable {
     }
 
     @Override
-    public void close() {
+    public synchronized void close() {
+        closed = true;
         try {
             socket.close();
         } catch (IOException ignored) {

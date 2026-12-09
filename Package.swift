@@ -12,7 +12,7 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.21.0"),
-        .package(url: "https://github.com/sparkle-project/Sparkle.git", exact: "2.10.1")
+        .package(url: "https://github.com/sparkle-project/Sparkle.git", exact: "2.11.0-beta.2")
     ],
     targets: [
         .target(name: "OmuxSessions", resources: [.process("Resources")]),

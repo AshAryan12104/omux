@@ -7,13 +7,14 @@ public struct SessionPairing: Sendable, Equatable {
     public static let scheme = "omux-remote"
     public let host: String
     public let port: UInt16
+    public let isInvitation: Bool
     let key: Data
 
     public static func newKey() -> Data {
         SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
     }
 
-    public init(host: String, port: UInt16, key: Data) throws {
+    public init(host: String, port: UInt16, key: Data, isInvitation: Bool = false) throws {
         let address = host.trimmingCharacters(in: .whitespacesAndNewlines)
         let labels = address.split(separator: ".", omittingEmptySubsequences: false)
         guard !address.isEmpty, address.utf8.count <= 253, port > 0, key.count == 32,
@@ -24,6 +25,7 @@ public struct SessionPairing: Sendable, Equatable {
         self.host = address
         self.port = port
         self.key = key
+        self.isInvitation = isInvitation
     }
 
     public init(link: String) throws {
@@ -31,20 +33,20 @@ public struct SessionPairing: Sendable, Equatable {
               parts.scheme == Self.scheme, parts.host == "pair", parts.path.isEmpty,
               parts.user == nil, parts.password == nil, parts.port == nil,
               let query = parts.queryItems, query.count == 3,
-              query.first(where: { $0.name == "v" })?.value == "1",
+              let version = query.first(where: { $0.name == "v" })?.value, ["3", "4"].contains(version),
               let host = query.first(where: { $0.name == "host" })?.value,
               let rawPort = query.first(where: { $0.name == "port" })?.value,
               let port = UInt16(rawPort), let secret = parts.fragment, secret.count == 43,
               let key = Data(base64Encoded: secret.replacingOccurrences(of: "-", with: "+")
                 .replacingOccurrences(of: "_", with: "/") + "=") else { throw RemoteSessionError.invalidPairing }
-        try self.init(host: host, port: port, key: key)
+        try self.init(host: host, port: port, key: key, isInvitation: version == "3")
     }
 
     public var link: String {
         var parts = URLComponents()
         parts.scheme = Self.scheme
         parts.host = "pair"
-        parts.queryItems = [.init(name: "v", value: "1"), .init(name: "host", value: host), .init(name: "port", value: String(port))]
+        parts.queryItems = [.init(name: "v", value: isInvitation ? "3" : "4"), .init(name: "host", value: host), .init(name: "port", value: String(port))]
         parts.fragment = key.base64EncodedString().replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
         return parts.string!
@@ -67,7 +69,7 @@ public enum RemoteSessionError: LocalizedError {
 
 struct RemoteRequest: Codable {
     enum Operation: String, Codable {
-        case list, screen, input, reply, receipt
+        case list, screen, input, reply, receipt, redeem, authenticate
         case attachmentStart, attachmentChunk, attachmentFinish, attachmentCancel
         case previewList, previewOpen
     }
@@ -78,6 +80,7 @@ struct RemoteRequest: Codable {
     var attentionID: UUID? = nil
     var replyID: UUID? = nil
     var includeAppearance: Bool? = nil
+    var includeScrollback: Bool? = nil
     var attachmentName: String? = nil
     var previewPort: UInt16? = nil
 }
@@ -89,11 +92,17 @@ struct RemoteReply: Codable {
     var error: String?
     var accepted: Bool?
     var previewPorts: [UInt16]?
+    var pairingPort: UInt16?
+    var pairingKey: Data?
+    var viewOnly: Bool?
 }
 
 enum RemoteTLS {
-    // Network.framework’s external PSKs are supported with TLS 1.2.
-    static let cipher = tls_ciphersuite_t(rawValue: UInt16(TLS_PSK_WITH_AES_128_GCM_SHA256))!
+    // Use ephemeral ECDHE with the external pairing key. Accept only this cipher.
+    static let cipher = tls_ciphersuite_t(rawValue: UInt16(TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256))!
+
+    static let proofLabel = "EXPORTER-omux-device-proof-v2"
+    static let confirmationLabel = "EXPORTER-omux-pairing-confirmation-v2"
 
     static func parameters(key: Data) -> NWParameters {
         let tls = NWProtocolTLS.Options()
@@ -102,7 +111,7 @@ enum RemoteTLS {
         sec_protocol_options_set_max_tls_protocol_version(options, .TLSv12)
         sec_protocol_options_append_tls_ciphersuite(options, cipher)
         let secret = key.withUnsafeBytes { DispatchData(bytes: $0) }
-        let identity = Data("omux-mobile-v1".utf8).withUnsafeBytes { DispatchData(bytes: $0) }
+        let identity = Data("omux-mobile-v2".utf8).withUnsafeBytes { DispatchData(bytes: $0) }
         sec_protocol_options_add_pre_shared_key(options, secret as __DispatchData, identity as __DispatchData)
         return NWParameters(tls: tls, tcp: .init())
     }
@@ -116,6 +125,30 @@ final class RemotePeer {
     private var buffer = Data()
     private var closed = false
     private var deadline: Task<Void, Never>?
+    private var readDeadline: Task<Void, Never>?
+    var enforcesReadDeadlines = false
+
+    func exporter(label: String, length: Int) -> Data? {
+        guard let metadata = connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata,
+              let secret = sec_protocol_metadata_create_secret(metadata.securityProtocolMetadata,
+                                                               label.utf8.count, label, length) else { return nil }
+        return Data(secret as DispatchData)
+    }
+
+    var confirmationCode: String? {
+        guard let digits = exporter(label: RemoteTLS.confirmationLabel, length: 4) else { return nil }
+        let value = digits.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+        return String(format: "%06u", value % 1_000_000)
+    }
+
+    private func scheduleReadDeadline() {
+        readDeadline?.cancel()
+        let delay: Duration = buffer.isEmpty ? .seconds(90) : .seconds(8)
+        readDeadline = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            if !Task.isCancelled { self?.close(RemoteSessionError.timeout) }
+        }
+    }
     private var writes = 0
     private var preview: NWConnection?
     private var previewDeadline: Task<Void, Never>?
@@ -146,6 +179,7 @@ final class RemotePeer {
                         }
                     }
                     self.deadline?.cancel()
+                    if self.enforcesReadDeadlines { self.scheduleReadDeadline() }
                     self.onReady?()
                     self.receive()
                 case .failed(let error): self.close(error)
@@ -176,6 +210,7 @@ final class RemotePeer {
         guard !closed else { return }
         closed = true
         deadline?.cancel()
+        readDeadline?.cancel()
         connection.stateUpdateHandler = nil
         previewDeadline?.cancel()
         preview?.cancel()
@@ -199,7 +234,9 @@ final class RemotePeer {
         }
     }
 
-    func openPreview(_ port: UInt16, acknowledgement: RemoteReply) {
+    func openPreview(_ port: UInt16, acknowledgement: RemoteReply,
+                     verifyService: @escaping @MainActor () async -> Bool) {
+        readDeadline?.cancel()
         let upstream = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
         preview = upstream
         previewDeadline = Task { [weak self] in
@@ -211,17 +248,25 @@ final class RemotePeer {
                 guard let self, let upstream, !self.closed else { return }
                 switch state {
                 case .ready:
-                    self.previewDeadline?.cancel()
-                    do { try self.send(acknowledgement) }
-                    catch { self.close(error); return }
-                    let pending = self.buffer
-                    self.buffer.removeAll()
-                    if pending.isEmpty {
-                        self.relay(from: self.connection, to: upstream)
-                    } else {
-                        self.forward(pending, from: self.connection, to: upstream)
+                    Task { [weak self, weak upstream] in
+                        let valid = await verifyService()
+                        guard let self, let upstream, !self.closed else { return }
+                        guard valid else {
+                            self.close(RemoteSessionError.rejected("The preview service changed."))
+                            return
+                        }
+                        self.previewDeadline?.cancel()
+                        do { try self.send(acknowledgement) }
+                        catch { self.close(error); return }
+                        let pending = self.buffer
+                        self.buffer.removeAll()
+                        if pending.isEmpty {
+                            self.relay(from: self.connection, to: upstream)
+                        } else {
+                            self.forward(pending, from: self.connection, to: upstream)
+                        }
+                        self.relay(from: upstream, to: self.connection)
                     }
-                    self.relay(from: upstream, to: self.connection)
                 case .failed(let error): self.close(error)
                 case .cancelled: self.close()
                 default: break
@@ -258,7 +303,9 @@ final class RemotePeer {
     }
 
     private func consume(_ data: Data) {
+        let wasEmpty = buffer.isEmpty
         buffer.append(data)
+        var receivedFrame = false
         while !closed, preview == nil, let newline = buffer.firstIndex(of: 10) {
             let frame = Data(buffer[..<newline])
             buffer.removeSubrange(buffer.startIndex...newline)
@@ -266,8 +313,10 @@ final class RemotePeer {
                 close(RemoteSessionError.invalidMessage)
                 return
             }
+            receivedFrame = true
             onFrame?(frame)
         }
+        if enforcesReadDeadlines, preview == nil, !closed, wasEmpty || receivedFrame { scheduleReadDeadline() }
         if buffer.count > Self.frameLimit { close(RemoteSessionError.invalidMessage) }
     }
 }

@@ -99,6 +99,7 @@ struct WorkspaceView: View {
     @Bindable var model: AppModel
     let windows: WorkspaceWindows
     let windowID: UUID
+    let updates: DesktopUpdates
     @ViewState private var pendingCommand: (() -> Void)?
     @ViewState private var readsNotificationHistory = false
     @ViewState private var sidebarSearch = ""
@@ -162,9 +163,7 @@ struct WorkspaceView: View {
                         }
                     }
                     ToolButton(icon: "iphone", title: "Mobile Access") { model.showsMobileAccess = true }
-                    ToolButton(icon: "person.crop.circle", title: "Account", avatar: model.account.avatar) {
-                        model.showsAccount = true
-                    }
+                    DesktopAccountMenu(model: model)
                     ToolButton(icon: "sidebar.right", title: WorkspaceShortcuts(storedShortcuts)
                         .title(model.filesVisible ? "Hide Files" : "Show Files", for: .toggleFiles)) {
                         model.filesVisible.toggle()
@@ -176,7 +175,7 @@ struct WorkspaceView: View {
             BrowserAccountView(account: model.account)
         }
         .sheet(isPresented: $model.showsMobileAccess) {
-            MobileAccessView(host: model.mobileAccess, deviceSharing: model.deviceSharing, account: model.account)
+            MobileAccessView(host: model.mobileAccess, deviceSharing: model.deviceSharing, account: model.account, workspaceID: workspace.id)
         }
         .sheet(item: $model.fileCreation) { request in
             CreateFileView(model: model, request: request)
@@ -595,6 +594,8 @@ struct WorkspaceView: View {
             return nil
         }
         return HStack(spacing: 9) {
+            DesktopUtilities(model: model, updates: updates)
+            Rectangle().fill(Palette.line).frame(width: 1, height: 12)
             Image(systemName: surface.icon)
             switch surface.content {
             case .terminal(let terminal):
@@ -630,8 +631,15 @@ struct WorkspaceView: View {
                     ForEach(workspace.listeningPorts, id: \.self) { port in
                         Button("Open localhost:\(String(port))") { model.openLocalPort(port, in: workspace) }
                         if !model.mobileAccess.previewPorts.contains(port) {
-                            Button("Share port \(String(port)) with paired phones") { model.mobileAccess.sharePreview(port) }
-                                .disabled(model.mobileAccess.port == nil)
+                            Button("Share port \(String(port)) with paired phones") {
+                                Task {
+                                    guard let listener = await WorkspacePorts.previewListener(port: port) else { return }
+                                    model.mobileAccess.sharePreview(port) {
+                                        await WorkspacePorts.previewListener(port: port) == listener
+                                    }
+                                }
+                            }
+                            .disabled(!model.mobileAccess.devices.contains { !$0.access.readOnly })
                         }
                     }
                 } label: {

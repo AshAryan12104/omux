@@ -31,6 +31,39 @@ enum WorkspacePorts {
         }
     }
 
+    @concurrent
+    static func previewListener(port: UInt16) async -> String? {
+        let scan = Process()
+        let pipe = Pipe()
+        scan.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+        scan.arguments = ["-nP", "-a", "-i4TCP:\(port)", "-sTCP:LISTEN", "-Fpfn"]
+        scan.standardInput = FileHandle.nullDevice
+        scan.standardError = FileHandle.nullDevice
+        scan.standardOutput = pipe
+        do {
+            try scan.run()
+            let fields = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                .split(whereSeparator: \.isNewline)
+            scan.waitUntilExit()
+            let endpoints = fields.filter { $0.first == "n" }
+            let addresses = ["n127.0.0.1:\(port)", "n*:\(port)", "n0.0.0.0:\(port)"]
+            guard scan.terminationStatus == 0, endpoints.count == 1,
+                  let endpoint = endpoints.first, addresses.contains(String(endpoint)),
+                  fields.filter({ $0.first == "p" }).count == 1,
+                  fields.filter({ $0.first == "f" }).count == 1 else { return nil }
+            guard let rawPID = fields.first(where: { $0.first == "p" }),
+                  let rawFD = fields.first(where: { $0.first == "f" }),
+                  let pid = pid_t(rawPID.dropFirst()), let descriptor = Int32(rawFD.dropFirst()) else { return nil }
+            var socket = socket_fdinfo()
+            let size = Int32(MemoryLayout<socket_fdinfo>.size)
+            guard proc_pidfdinfo(pid, descriptor, PROC_PIDFDSOCKETINFO, &socket, size) == size,
+                  socket.psi.soi_so != 0, socket.psi.soi_pcb != 0 else { return nil }
+            return "\(pid):\(descriptor):\(socket.psi.soi_so):\(socket.psi.soi_pcb)"
+        } catch {
+            return nil
+        }
+    }
+
     nonisolated static func parse(_ fields: String) -> [UInt16] {
         let ports = fields.split(whereSeparator: \.isNewline).compactMap { field -> UInt16? in
             guard field.hasPrefix("n"), let separator = field.lastIndex(of: ":") else { return nil }

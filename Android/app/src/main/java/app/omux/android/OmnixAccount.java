@@ -38,7 +38,7 @@ final class OmnixAccount {
         }
     }
 
-    record Mac(String id, String name, List<String> links) {}
+    record Mac(String id, String name) {}
 
     private final PairingStore store;
     private final PairingStore pending;
@@ -128,7 +128,7 @@ final class OmnixAccount {
 
     List<Mac> devices(Session session) throws IOException, JSONException {
         Uri request = Uri.parse("/rest/v1/omux_account_devices").buildUpon()
-                .appendQueryParameter("select", "id,name,pairing_links")
+                .appendQueryParameter("select", "id,name")
                 .appendQueryParameter("seen_at", "gt." + Instant.now().minusSeconds(90))
                 .appendQueryParameter("order", "seen_at.desc")
                 .appendQueryParameter("limit", "50").build();
@@ -136,10 +136,7 @@ final class OmnixAccount {
         List<Mac> devices = new ArrayList<>();
         for (int index = 0; index < response.length(); index++) {
             JSONObject item = response.getJSONObject(index);
-            JSONArray links = item.getJSONArray("pairing_links");
-            List<String> addresses = new ArrayList<>();
-            for (int entry = 0; entry < links.length() && entry < 8; entry++) addresses.add(links.getString(entry));
-            devices.add(new Mac(item.getString("id"), item.getString("name"), addresses));
+            devices.add(new Mac(item.getString("id"), item.getString("name")));
         }
         return devices;
     }

@@ -6,18 +6,39 @@ import Testing
 
 @MainActor
 @Suite struct MacTerminalConnectionTests {
-    @Test func reconnectPreservesTheSameRunningShell() async throws {
+    @Test func mobileScreenIncludesHistoryWhenRequested() async throws {
         let fixture = try MacTerminalConnectionFixture()
-        let first = RemoteTerminalClient()
-        let reconnected = RemoteTerminalClient()
+        let client = RemoteTerminalClient()
         defer {
-            first.disconnect()
-            reconnected.disconnect()
+            client.disconnect()
             fixture.close()
         }
 
-        let pairing = try await fixture.start()
-        try await runStep("Connect the first client") { try await first.connect(to: pairing) }
+        let invitation = try await fixture.start()
+        _ = try await pair(client, to: invitation, on: fixture.host)
+        let terminal = try await fixture.listShell(using: client, step: "Find the shell for mobile scrollback")
+        let command = #"printf '\nOMUX_OLD_LINE\n'; i=0; while [ "$i" -lt 96 ]; do printf 'history filler %s\n' "$i"; i=$((i + 1)); done; printf 'OMUX_CURRENT_LINE\n'"#
+        try await fixture.send(command, using: client, step: "Write enough output to scroll")
+        _ = try await fixture.snapshot(from: client, step: "Wait for the newest output") { $0 == "OMUX_CURRENT_LINE" }
+
+        let screenOnly = try await client.screen(for: terminal.id)
+        let screenWithHistory = try await client.screen(for: terminal.id, includeScrollback: true)
+        #expect(screenOnly.scrollback == nil)
+        #expect(!screenWithHistory.lines.contains("OMUX_OLD_LINE"))
+        #expect(screenWithHistory.scrollback?.contains("OMUX_OLD_LINE") == true)
+        #expect(screenWithHistory.lines.contains("OMUX_CURRENT_LINE"))
+    }
+
+    @Test func reconnectPreservesTheSameRunningShell() async throws {
+        let fixture = try MacTerminalConnectionFixture()
+        let first = RemoteTerminalClient()
+        defer {
+            first.disconnect()
+            fixture.close()
+        }
+
+        let invitation = try await fixture.start()
+        let pairing = try await runStep("Connect the first client") { try await pair(first, to: invitation, on: fixture.host) }
         let original = try await fixture.listShell(using: first, step: "List the shell on the first connection")
         #expect(fixture.host.clientCount == 1)
         #expect(original.workspaceID == fixture.workspaceID)
@@ -45,25 +66,25 @@ import Testing
         _ = try await waitFor("Wait for the host to release the disconnected client") {
             fixture.host.clientCount == 0 ? true : nil
         }
-        try #require(fixture.host.port == pairing.port && fixture.shell.isRunning, "The host and shell must stay up during disconnect.")
+        try #require(fixture.host.enabled && fixture.shell.isRunning, "The host and shell must stay up during disconnect.")
 
-        try await runStep("Pair a fresh client") { try await reconnected.connect(to: pairing) }
-        let restored = try await fixture.listShell(using: reconnected, step: "List the same shell after reconnect")
+        _ = try await runStep("Reconnect the same phone") { try await first.connect(to: pairing) }
+        let restored = try await fixture.listShell(using: first, step: "List the same shell after reconnect")
         #expect(restored.id == original.id && restored.isRunning)
-        let resumed = try await fixture.snapshot(from: reconnected, step: "Read retained output after reconnect") { $0 == firstMarker }
+        let resumed = try await fixture.snapshot(from: first, step: "Read retained output after reconnect") { $0 == firstMarker }
         #expect(resumed.contains(ready))
 
-        try await fixture.send(command, using: reconnected, step: "Send a command after reconnect")
+        try await fixture.send(command, using: first, step: "Send a command after reconnect")
         let countCheck = #"printf '\nOMUX_COUNT_CHECK:%s:%s\n' "$$" "$omux_count""#
-        try await fixture.send(countCheck, using: reconnected, step: "Check the shell counter after the command")
+        try await fixture.send(countCheck, using: first, step: "Check the shell counter after the command")
         let secondMarker = "OMUX_RESULT:\(pid):2"
-        let afterReconnect = try await fixture.snapshot(from: reconnected, step: "Read the counter from the original shell") {
+        let afterReconnect = try await fixture.snapshot(from: first, step: "Read the counter from the original shell") {
             $0.hasPrefix("OMUX_COUNT_CHECK:")
         }
         #expect(afterReconnect.contains("OMUX_COUNT_CHECK:\(pid):2"), "The original shell should run each command once.")
         #expect(afterReconnect.filter { $0.hasPrefix("OMUX_RESULT:") } == [firstMarker, secondMarker])
 
-        try await fixture.send("exit", using: reconnected, step: "End the disposable shell")
+        try await fixture.send("exit", using: first, step: "End the disposable shell")
         _ = try await waitFor("Wait for the disposable shell to exit") { fixture.shell.isRunning ? nil : true }
     }
 }
@@ -94,7 +115,8 @@ private struct MacTerminalConnectionFixture {
 
     func start() async throws -> SessionPairing {
         try #require(shell.isRunning, "Start the disposable shell.")
-        host.start(listeningOn: .hostPort(host: .ipv4(.loopback), port: .any))
+        host.start()
+        host.issueInvitation(access: .init(readOnly: false))
         return try await waitFor("Start the loopback terminal host") {
             guard !host.starting else { return nil }
             guard let pairing = host.pairing(for: "127.0.0.1") else {

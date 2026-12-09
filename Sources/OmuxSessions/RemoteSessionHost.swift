@@ -1,54 +1,182 @@
+import CryptoKit
 import Foundation
 import Network
 import Observation
+import OSLog
 
 @MainActor
 @Observable
 public final class RemoteSessionHost {
-    public private(set) var port: UInt16?
+    public struct Access: Equatable, Sendable {
+        public let workspaceID: UUID?
+        public let readOnly: Bool
+
+        public init(workspaceID: UUID? = nil, readOnly: Bool = true) {
+            self.workspaceID = workspaceID
+            self.readOnly = readOnly || workspaceID != nil
+        }
+    }
+
+    public struct Device: Identifiable, Sendable {
+        public let id: UUID
+        public let access: Access
+        public let pairedAt: Date
+    }
+
+    public private(set) var waitingForApproval = false
+    public private(set) var approvedAddress: String?
+    public private(set) var enabled = false
+    public private(set) var invitationPort: UInt16?
     public private(set) var starting = false
     public private(set) var clientCount = 0
+    public private(set) var devices: [Device] = []
     public private(set) var error: String?
+    public private(set) var previewPorts: Set<UInt16> = []
 
     @ObservationIgnored private let hub: SessionHub
-    @ObservationIgnored private var listener: NWListener?
-    @ObservationIgnored private var key: Data?
+    @ObservationIgnored private let invitationLifetime: Duration
+    @ObservationIgnored private var invitation: UUID?
+    @ObservationIgnored private var invitationExpiry: Task<Void, Never>?
+    @ObservationIgnored private var invitationDeadline: ContinuousClock.Instant?
+    @ObservationIgnored private var pendingPairing: PendingPairing?
+    @ObservationIgnored private var provisionalDevices: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var completedUploads: [UUID: [UUID: (RemoteAttachment, Task<Void, Never>)]] = [:]
+    @ObservationIgnored private var previewGrants: [UInt16: Set<UUID>] = [:]
+    @ObservationIgnored private var previewChecks: [UInt16: (id: UUID, check: @MainActor () async -> Bool)] = [:]
+    private static let logger = Logger(subsystem: "app.omux.desktop", category: "MobileAccess")
+    @ObservationIgnored private var routes: [UUID: Route] = [:]
     @ObservationIgnored private var peers: [UUID: RemotePeer] = [:]
+    @ObservationIgnored private var peerRoutes: [UUID: UUID] = [:]
     @ObservationIgnored private var connected: Set<UUID> = []
-    public private(set) var previewPorts: Set<UInt16> = []
     @ObservationIgnored private var previewExpiry: [UInt16: Task<Void, Never>] = [:]
     @ObservationIgnored private var previewConnections: [UUID: UInt16] = [:]
     @ObservationIgnored private var uploads: [UUID: RemoteAttachment] = [:]
 
-    public init(hub: SessionHub) {
+    private struct PendingPairing {
+        let peerID: UUID
+        let requestID: UUID
+        let verificationKey: P256.Signing.PublicKey
+        var attempts = 0
+    }
+
+    private struct Route {
+        let listener: NWListener
+        let key: Data
+        let access: Access
+        let address: String
+        let verificationKey: P256.Signing.PublicKey?
+        var isInvitation: Bool { verificationKey == nil }
+    }
+
+    public init(hub: SessionHub, invitationLifetime: Duration = .seconds(120)) {
         self.hub = hub
+        self.invitationLifetime = invitationLifetime
     }
 
     public func start() {
-        start(listeningOn: nil)
+        enabled = true
+        error = nil
     }
 
-    func start(listeningOn endpoint: NWEndpoint?) {
-        guard listener == nil else { return }
+    public func stop() {
+        enabled = false
+        cancelInvitation()
+        for id in Array(routes.keys) { revoke(id) }
+        for id in Array(peers.keys) { peers[id]?.close() }
+        for expiry in previewExpiry.values { expiry.cancel() }
+        previewExpiry.removeAll()
+        previewPorts.removeAll()
+        previewGrants.removeAll()
+        previewChecks.removeAll()
+        approvedAddress = nil
+    }
+
+    public func issueInvitation(access: Access, address: String = "127.0.0.1") {
+        guard enabled, devices.count + provisionalDevices.count < 16,
+              IPv4Address(address) != nil, address != "0.0.0.0" else { return }
+        guard approvedAddress == nil || approvedAddress == address else {
+            error = "Turn off Mobile Access before switching networks."
+            return
+        }
+        cancelInvitation()
         error = nil
+        let id = UUID()
+        invitation = id
+        starting = true
+        approvedAddress = address
+        listen(id: id, access: access, address: address, verificationKey: nil) { [weak self] port in
+            guard let self, invitation == id else { return }
+            starting = false
+            invitationPort = port
+        }
+        guard invitation == id else { return }
+        invitationDeadline = ContinuousClock().now.advanced(by: invitationLifetime)
+        invitationExpiry = Task { [weak self, invitationLifetime] in
+            try? await Task.sleep(for: invitationLifetime)
+            if !Task.isCancelled, self?.invitation == id { self?.cancelInvitation() }
+        }
+    }
+
+    public func cancelInvitation() {
+        invitationExpiry?.cancel()
+        invitationExpiry = nil
+        pendingPairing = nil
+        waitingForApproval = false
+        invitationDeadline = nil
+        invitationPort = nil
+        starting = false
+        if let id = invitation {
+            invitation = nil
+            revoke(id)
+        }
+    }
+
+    public func revoke(_ id: UUID) {
+        provisionalDevices.removeValue(forKey: id)?.cancel()
+        for (upload, expiry) in completedUploads.removeValue(forKey: id)?.values ?? [:].values {
+            expiry.cancel()
+            upload.discard()
+        }
+        for port in Array(previewGrants.keys) {
+            previewGrants[port]?.remove(id)
+            if previewGrants[port]?.isEmpty == true { stopPreview(port) }
+        }
+        if devices.contains(where: { $0.id == id }) {
+            Self.logger.notice("Mobile device revoked: \(id.uuidString, privacy: .public)")
+        }
+        let route = routes.removeValue(forKey: id)
+        route?.listener.cancel()
+        devices.removeAll { $0.id == id }
+        if routes.isEmpty { approvedAddress = nil }
+        for peer in peerRoutes.filter({ $0.value == id }).keys { peers[peer]?.close() }
+    }
+
+    public func pairing(for host: String) -> SessionPairing? {
+        guard let invitation, let invitationPort, let route = routes[invitation],
+              route.address == host, !waitingForApproval,
+              let deadline = invitationDeadline, ContinuousClock().now < deadline else { return nil }
+        return try? SessionPairing(host: host, port: invitationPort, key: route.key, isInvitation: true)
+    }
+
+    private func listen(id: UUID, access: Access, address: String, verificationKey: P256.Signing.PublicKey?,
+                        ready: @escaping @MainActor @Sendable (UInt16) -> Void) {
         let key = SessionPairing.newKey()
         do {
+            guard let ip = IPv4Address(address) else { throw RemoteSessionError.invalidPairing }
             let parameters = RemoteTLS.parameters(key: key)
-            parameters.requiredLocalEndpoint = endpoint
+            parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(ip), port: .any)
             let listener = try NWListener(using: parameters)
-            self.listener = listener
-            self.key = key
-            starting = true
+            routes[id] = Route(listener: listener, key: key, access: access, address: address,
+                               verificationKey: verificationKey)
             listener.stateUpdateHandler = { [weak self, weak listener] state in
                 MainActor.assumeIsolated {
-                    guard let self, let listener, self.listener === listener else { return }
+                    guard let self, let listener, self.routes[id]?.listener === listener else { return }
                     switch state {
                     case .ready:
-                        self.port = listener.port?.rawValue
-                        self.starting = false
-                    case .failed(let failure), .waiting(let failure):
-                        self.stop()
-                        self.error = "Couldn’t start mobile access. \(failure.localizedDescription)"
+                        guard let port = listener.port?.rawValue else { return }
+                        ready(port)
+                    case .failed, .waiting:
+                        self.routeFailed(id)
                     default:
                         break
                     }
@@ -56,48 +184,84 @@ public final class RemoteSessionHost {
             }
             listener.newConnectionHandler = { [weak self, weak listener] connection in
                 MainActor.assumeIsolated {
-                    guard let self, let listener, self.listener === listener else {
+                    guard let self, let listener, self.routes[id]?.listener === listener else {
                         connection.cancel()
                         return
                     }
-                    self.accept(connection)
+                    self.accept(connection, routeID: id)
                 }
             }
             listener.start(queue: .main)
         } catch {
-            self.error = "Couldn’t start mobile access. \(error.localizedDescription)"
+            routeFailed(id)
         }
     }
 
-    public func stop() {
-        listener?.stateUpdateHandler = nil
-        listener?.newConnectionHandler = nil
-        listener?.cancel()
-        listener = nil
-        let active = Array(peers.values)
-        peers.removeAll()
-        connected.removeAll()
-        previewPorts.removeAll()
-        for expiry in previewExpiry.values { expiry.cancel() }
-        previewExpiry.removeAll()
-        previewConnections.removeAll()
-        for upload in uploads.values { upload.discard() }
-        uploads.removeAll()
-        for peer in active { peer.close() }
-        key = nil
-        port = nil
-        clientCount = 0
-        starting = false
+    private func routeFailed(_ id: UUID) {
+        error = "Couldn’t open a secure mobile connection."
+        if invitation == id { cancelInvitation() }
+        else { revoke(id) }
     }
 
-    public func pairing(for host: String) -> SessionPairing? {
-        guard let port, let key else { return nil }
-        return try? SessionPairing(host: host, port: port, key: key)
+    private func requestPairing(_ request: RemoteRequest, peerID: UUID, routeID: UUID) throws {
+        guard invitation == routeID, pendingPairing == nil,
+              let deadline = invitationDeadline, ContinuousClock().now < deadline,
+              request.operation == .redeem, let bytes = request.bytes,
+              let key = try? P256.Signing.PublicKey(x963Representation: bytes) else {
+            throw RemoteSessionError.invalidPairing
+        }
+        pendingPairing = PendingPairing(peerID: peerID, requestID: request.id, verificationKey: key)
+        waitingForApproval = true
     }
 
-    public func sharePreview(_ port: UInt16) {
-        guard self.port != nil, port > 0, port != self.port, previewPorts.count < 8 else { return }
+    public func confirmPairing(code: String) {
+        guard var pending = pendingPairing, let routeID = invitation, let route = routes[routeID],
+              let deadline = invitationDeadline, ContinuousClock().now < deadline,
+              let peer = peers[pending.peerID] else { return }
+        guard peer.confirmationCode == code else {
+            pending.attempts += 1
+            pendingPairing = pending
+            error = "The pairing code doesn’t match the code on your phone."
+            if pending.attempts >= 3 { cancelInvitation() }
+            return
+        }
+        error = nil
+        invitation = nil
+        route.listener.cancel()
+        routes.removeValue(forKey: routeID)
+        for id in peerRoutes.filter({ $0.value == routeID }).keys where id != pending.peerID { peers[id]?.close() }
+        cancelInvitation()
+
+        let id = UUID()
+        provisionalDevices[id] = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(20))
+            if !Task.isCancelled { self?.revoke(id) }
+        }
+        listen(id: id, access: route.access, address: route.address, verificationKey: pending.verificationKey) { [weak self, weak peer] port in
+            guard let self, let deviceRoute = routes[id], let peer else {
+                self?.revoke(id)
+                return
+            }
+            do {
+                try peer.send(RemoteReply(id: pending.requestID, pairingPort: port, pairingKey: deviceRoute.key))
+                Task { [weak peer] in
+                    try? await Task.sleep(for: .seconds(5))
+                    peer?.close()
+                }
+            } catch {
+                peer.close()
+                revoke(id)
+            }
+        }
+    }
+
+    public func sharePreview(_ port: UInt16, isCurrentService: @escaping @MainActor () async -> Bool) {
+        let eligible = Set(devices.filter { !$0.access.readOnly }.map(\.id))
+        guard enabled, !eligible.isEmpty, port > 0, !routes.values.contains(where: { $0.listener.port?.rawValue == port }),
+              !previewPorts.contains(port), previewPorts.count < 8 else { return }
         previewPorts.insert(port)
+        previewGrants[port] = eligible
+        previewChecks[port] = (UUID(), isCurrentService)
         previewExpiry[port]?.cancel()
         previewExpiry[port] = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1800))
@@ -107,24 +271,35 @@ public final class RemoteSessionHost {
 
     public func stopPreview(_ port: UInt16) {
         previewPorts.remove(port)
+        previewGrants.removeValue(forKey: port)
+        previewChecks.removeValue(forKey: port)
         previewExpiry.removeValue(forKey: port)?.cancel()
         let active = previewConnections.filter { $0.value == port }.keys
         for id in active { peers[id]?.close() }
     }
 
-    private func accept(_ connection: NWConnection) {
-        guard peers.count < 20 else { connection.cancel(); return }
+    private func accept(_ connection: NWConnection, routeID: UUID) {
+        guard enabled, let route = routes[routeID],
+              peers.count - connected.count < 8, connected.count < 24,
+              peerRoutes.values.filter({ $0 == routeID }).count < 4 else { connection.cancel(); return }
         let id = UUID()
         let peer = RemotePeer(connection)
         peers[id] = peer
-        peer.onReady = { [weak self] in
-            guard let self else { return }
-            self.connected.insert(id)
-            self.clientCount = self.connected.count
+        peerRoutes[id] = routeID
+        peer.enforcesReadDeadlines = !route.isInvitation
+        let authenticationTimeout = Task { [weak self, weak peer] in
+            try? await Task.sleep(for: route.isInvitation ? .seconds(125) : .seconds(9))
+            guard !Task.isCancelled, let self, !connected.contains(id) else { return }
+            peer?.close(RemoteSessionError.timeout)
         }
+        var requestCount = 0
+        var window = ContinuousClock().now
         peer.onClose = { [weak self] _ in
             guard let self else { return }
+            authenticationTimeout.cancel()
+            if self.pendingPairing?.peerID == id { self.cancelInvitation() }
             self.peers.removeValue(forKey: id)
+            self.peerRoutes.removeValue(forKey: id)
             self.uploads.removeValue(forKey: id)?.discard()
             self.previewConnections.removeValue(forKey: id)
             self.connected.remove(id)
@@ -133,13 +308,59 @@ public final class RemoteSessionHost {
         peer.onFrame = { [weak self, weak peer] frame in
             guard let self, let peer else { return }
             do {
+                let now = ContinuousClock().now
+                if window.duration(to: now) >= .seconds(1) { window = now; requestCount = 0 }
+                requestCount += 1
+                guard requestCount <= 32 else { peer.close(RemoteSessionError.invalidMessage); return }
                 let request = try JSONDecoder().decode(RemoteRequest.self, from: frame)
+                if route.isInvitation {
+                    try self.requestPairing(request, peerID: id, routeID: routeID)
+                    return
+                }
+                guard self.enabled, self.routes[routeID] != nil else { peer.close(); return }
+                if !self.connected.contains(id) {
+                    guard request.operation == .authenticate, let bytes = request.bytes,
+                          let signature = try? P256.Signing.ECDSASignature(derRepresentation: bytes),
+                          let proof = peer.exporter(label: RemoteTLS.proofLabel, length: 32),
+                          route.verificationKey?.isValidSignature(signature, for: proof) == true else {
+                        throw RemoteSessionError.invalidPairing
+                    }
+                    try peer.send(RemoteReply(id: request.id, accepted: true, viewOnly: route.access.readOnly))
+                    self.connected.insert(id)
+                    self.clientCount = self.connected.count
+                    if let expiry = self.provisionalDevices.removeValue(forKey: routeID) {
+                        expiry.cancel()
+                        self.devices.append(Device(id: routeID, access: route.access, pairedAt: .now))
+                        Self.logger.notice("Mobile device paired: \(routeID.uuidString, privacy: .public)")
+                    }
+                    return
+                }
                 if request.operation == .previewOpen, let port = request.previewPort,
-                   self.previewPorts.contains(port), self.previewConnections.count < 12 {
+                   self.previewGrants[port]?.contains(routeID) == true, self.previewConnections.count < 12 {
+                    guard self.previewConnections[id] == nil else { return }
                     self.previewConnections[id] = port
-                    peer.openPreview(port, acknowledgement: RemoteReply(id: request.id))
+                    let check = self.previewChecks[port]
+                    Task { [weak self, weak peer] in
+                        let current = await check?.check() == true
+                        guard let self, let peer, peers[id] === peer, previewConnections[id] == port else { return }
+                        guard current, previewChecks[port]?.id == check?.id,
+                              previewGrants[port]?.contains(routeID) == true else {
+                            previewConnections.removeValue(forKey: id)
+                            stopPreview(port)
+                            try? peer.send(RemoteReply(id: request.id, error: "This preview service changed. Share it again on your Mac."))
+                            return
+                        }
+                        peer.openPreview(port, acknowledgement: RemoteReply(id: request.id)) { [weak self] in
+                            guard await check?.check() == true,
+                                  self?.previewChecks[port]?.id == check?.id,
+                                  self?.previewGrants[port]?.contains(routeID) == true else {
+                                return false
+                            }
+                            return true
+                        }
+                    }
                 } else {
-                    try peer.send(self.reply(to: request, peerID: id))
+                    try peer.send(self.reply(to: request, peerID: id, deviceID: routeID, access: route.access))
                 }
             } catch {
                 peer.close(RemoteSessionError.invalidMessage)
@@ -148,22 +369,41 @@ public final class RemoteSessionHost {
         peer.start()
     }
 
-    private func reply(to request: RemoteRequest, peerID: UUID) -> RemoteReply {
+    private func reply(to request: RemoteRequest, peerID: UUID, deviceID: UUID, access: Access) -> RemoteReply {
         var reply = RemoteReply(id: request.id)
+        let visibleSessions = hub.sessions.filter { access.workspaceID == nil || $0.workspaceID == access.workspaceID }
+        if let sessionID = request.sessionID, !visibleSessions.contains(where: { $0.id == sessionID }) {
+            reply.error = "This terminal is no longer available."
+            return reply
+        }
+        if let id = request.sessionID, hub.requiresLocalDecision(in: id) {
+            switch request.operation {
+            case .screen, .input, .reply, .attachmentStart, .attachmentChunk, .attachmentFinish:
+                uploads.removeValue(forKey: peerID)?.discard()
+                Self.logger.notice("Mobile action requires review on Mac: \(deviceID.uuidString, privacy: .public)")
+                reply.error = "Review this permission or sign-in request on your Mac."
+                return reply
+            default: break
+            }
+        }
         switch request.operation {
         case .list:
-            reply.sessions = hub.sessions
-            reply.previewPorts = previewPorts.sorted()
+            reply.sessions = visibleSessions
+            reply.previewPorts = previewPorts.filter { previewGrants[$0]?.contains(deviceID) == true }.sorted()
         case .previewList:
-            reply.previewPorts = previewPorts.sorted()
+            reply.previewPorts = previewPorts.filter { previewGrants[$0]?.contains(deviceID) == true }.sorted()
         case .previewOpen:
             reply.error = "This preview is no longer shared or has too many connections."
+        case .redeem, .authenticate:
+            reply.error = "Create a pairing invitation on the Mac."
         case .screen:
-            if let id = request.sessionID, let screen = hub.snapshot(for: id, includeAppearance: request.includeAppearance == true) {
+            if let id = request.sessionID, let screen = hub.snapshot(for: id,
+                    includeAppearance: request.includeAppearance == true, includeScrollback: request.includeScrollback == true) {
                 reply.screen = screen
             }
             else { reply.error = "This terminal is no longer available." }
         case .input:
+            guard !access.readOnly else { reply.error = "This device has view-only access."; return reply }
             guard let id = request.sessionID, let bytes = request.bytes, !bytes.isEmpty else {
                 reply.error = "No terminal input was sent."
                 return reply
@@ -173,12 +413,14 @@ public final class RemoteSessionHost {
             catch SessionInputError.inputTooLarge { reply.error = "This input is too large." }
             catch { reply.error = "This terminal is no longer running." }
         case .attachmentStart, .attachmentChunk, .attachmentFinish, .attachmentCancel:
-            do { try handleAttachment(request, peerID: peerID) }
+            guard !access.readOnly else { reply.error = "This device has view-only access."; return reply }
+            do { try handleAttachment(request, peerID: peerID, deviceID: deviceID) }
             catch {
                 uploads.removeValue(forKey: peerID)?.discard()
                 reply.error = (error as? RemoteSessionError)?.errorDescription ?? "The Mac couldn’t save this attachment."
             }
         case .reply, .receipt:
+            guard !access.readOnly else { reply.error = "This device has view-only access."; return reply }
             guard let id = request.sessionID, let attention = request.attentionID, let replyID = request.replyID else {
                 reply.error = "This agent request is unavailable."
                 return reply
@@ -203,7 +445,7 @@ public final class RemoteSessionHost {
         return reply
     }
 
-    private func handleAttachment(_ request: RemoteRequest, peerID: UUID) throws {
+    private func handleAttachment(_ request: RemoteRequest, peerID: UUID, deviceID: UUID) throws {
         if request.operation == .attachmentCancel {
             uploads.removeValue(forKey: peerID)?.discard()
             return
@@ -212,7 +454,7 @@ public final class RemoteSessionHost {
             throw RemoteSessionError.rejected("This terminal can’t receive a file.")
         }
         if request.operation == .attachmentStart {
-            guard uploads[peerID] == nil else { throw RemoteSessionError.rejected("An attachment is already being sent.") }
+            guard (completedUploads[deviceID]?.count ?? 0) < 4, uploads[peerID] == nil else { throw RemoteSessionError.rejected("An attachment is already being sent.") }
             uploads[peerID] = try RemoteAttachment(sessionID: id, name: request.attachmentName)
             return
         }
@@ -227,6 +469,14 @@ public final class RemoteSessionHost {
                 throw RemoteSessionError.rejected("The file couldn’t be pasted into this terminal.")
             }
             uploads.removeValue(forKey: peerID)
+            let uploadID = UUID()
+            let expiry = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(900))
+                if !Task.isCancelled {
+                    self?.completedUploads[deviceID]?.removeValue(forKey: uploadID)?.0.discard()
+                }
+            }
+            completedUploads[deviceID, default: [:]][uploadID] = (upload, expiry)
         }
     }
 }

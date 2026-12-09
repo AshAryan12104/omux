@@ -10,8 +10,6 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
 struct OmuxMobileApp: App {
     @ViewState private var connection = MobileConnection()
     @ViewState private var account = PhoneAccount()
-    @ViewState private var attemptedDevice: AccountDevice?
-    @ViewState private var attemptedAt = Date.distantPast
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
@@ -29,9 +27,7 @@ struct OmuxMobileApp: App {
                 if url.scheme == PhoneAccount.scheme {
                     Task {
                         if await account.handle(url) {
-                            attemptedDevice = nil
                             await account.refreshDevices()
-                            connectIfOnlyMac()
                         }
                     }
                 } else if connection.state == .disconnected,
@@ -39,13 +35,14 @@ struct OmuxMobileApp: App {
                     connection.pairingLink = url.absoluteString
                 }
             }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .background { connection.disconnect() }
+            }
             .task(id: scenePhase) {
                 guard scenePhase == .active else { return }
-                attemptedDevice = nil
                 while !Task.isCancelled {
                     if connection.state == .disconnected {
                         await account.refreshDevices()
-                        if !Task.isCancelled { connectIfOnlyMac() }
                     }
                     try? await Task.sleep(for: .seconds(8))
                 }
@@ -53,16 +50,7 @@ struct OmuxMobileApp: App {
         }
     }
 
-    private func connectIfOnlyMac() {
-        guard connection.state == .disconnected else { return }
-        let preferred = account.devices.first { $0.id == account.preferredDeviceID }
-        guard let device = preferred ?? (account.devices.count == 1 ? account.devices.first : nil),
-              device != attemptedDevice || (connection.retriesAccountConnection
-                  && Date().timeIntervalSince(attemptedAt) >= 15) else { return }
-        attemptedDevice = device
-        attemptedAt = .now
-        connection.connect(to: device)
-    }
+
 }
 
 private struct DevicesView: View {
@@ -80,18 +68,16 @@ private struct DevicesView: View {
                         Label("Sign In with Omnix", systemImage: "person.crop.circle")
                     }
                     .disabled(account.signingIn || connection.state == .connecting)
-                    Text("Use the same account on your Mac and phone to connect automatically.")
+                    Text("Sign in to see which Macs are available to pair.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
                 ForEach(account.devices) { device in
-                    Button {
-                        account.preferredDeviceID = device.id
-                        connection.connect(to: device)
-                    } label: {
-                        Label(device.name, systemImage: "desktopcomputer")
-                    }
-                    .disabled(connection.state == .connecting)
+                    Label(device.name, systemImage: "desktopcomputer")
+                }
+                if !account.devices.isEmpty {
+                    Text("Create a pairing invitation in Mobile Access on the Mac you want to use.")
+                        .font(.footnote)
                 }
                 if account.identity != nil && account.devices.isEmpty && !account.checking {
                     Text("Open omux on a Mac signed in to this account.")
@@ -167,6 +153,8 @@ private struct MobileAccountView: View {
             }
             Section("Remote Access") {
                 Link("Set Up Tailscale", destination: URL(string: "https://tailscale.com/download/ios")!)
+                Link("Connect Tailscale While the App Is Open",
+                     destination: URL(string: "https://tailscale.com/docs/features/mac-ios-shortcuts/#tailnet-management")!)
             }
         }
         .navigationTitle("Account")
@@ -241,7 +229,11 @@ private struct AddDeviceView: View {
                 if connection.state == .connecting {
                     HStack {
                         ProgressView()
-                        Text("Connecting…")
+                        if let code = connection.confirmationCode {
+                            Text("Enter \(code) in Mobile Access on your Mac.")
+                        } else {
+                            Text("Connecting…")
+                        }
                         Spacer()
                         Button("Cancel") { connection.disconnect() }
                     }
@@ -328,6 +320,14 @@ private struct TerminalList: View {
     }
 }
 
+private struct TerminalOutputEnd: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
 private struct TerminalDetail: View {
     let connection: MobileConnection
     let terminalID: UUID
@@ -335,6 +335,7 @@ private struct TerminalDetail: View {
     @ViewState private var input = ""
     @AppStorage("terminalTextSize") private var textSize = 14
     @AppStorage("followTerminalOutput") private var followOutput = true
+    @ViewState private var atLatestOutput = true
 
     private var terminal: TerminalSessionInfo? {
         connection.terminals.first { $0.id == terminalID }
@@ -347,40 +348,55 @@ private struct TerminalDetail: View {
     var body: some View {
         VStack(spacing: 0) {
             if let screen = connection.screen, screen.session.id == terminalID {
-                let output = screen.lines.reversed().drop(while: \.isEmpty).reversed().joined(separator: "\n")
-                ScrollViewReader { proxy in
-                    ScrollView([.vertical, .horizontal]) {
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(verbatim: output)
-                                .font(.system(size: Double(textSize), design: .monospaced))
-                                .lineSpacing(2)
-                                .fixedSize(horizontal: true, vertical: true)
-                                .textSelection(.enabled)
-                            Color.clear.frame(width: 1, height: 1).id("latest")
+                let visibleLines = screen.lines.reversed().drop(while: \.isEmpty).reversed()
+                let output = ((screen.scrollback ?? []) + visibleLines).joined(separator: "\n")
+                GeometryReader { viewport in
+                    ScrollViewReader { proxy in
+                        ScrollView([.vertical, .horizontal]) {
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(verbatim: output)
+                                    .font(.system(size: Double(textSize), design: .monospaced))
+                                    .lineSpacing(2)
+                                    .fixedSize(horizontal: true, vertical: true)
+                                    .textSelection(.enabled)
+                                Color.clear.frame(width: 1, height: 1).id("latest")
+                                    .background {
+                                        GeometryReader { marker in
+                                            Color.clear.preference(key: TerminalOutputEnd.self,
+                                                                   value: marker.frame(in: .named("terminal-output")).maxY)
+                                        }
+                                    }
+                            }
+                            .padding(16)
                         }
-                        .padding(16)
-                    }
-                    .defaultScrollAnchor(.topLeading)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .background(.black)
-                    .foregroundStyle(.white)
-                    .onChange(of: output) { _, _ in
-                        if followOutput { proxy.scrollTo("latest", anchor: .bottomLeading) }
-                    }
-                    .toolbar {
-                        Menu {
-                            #if os(iOS)
-                            Button("Copy Output") { UIPasteboard.general.string = output }
-                            #endif
-                            Button("Jump to Latest") { proxy.scrollTo("latest", anchor: .bottomLeading) }
-                            Button("Increase Text Size") { textSize = min(22, textSize + 1) }
-                            Button("Decrease Text Size") { textSize = max(11, textSize - 1) }
-                            Toggle("Follow New Output", isOn: $followOutput)
-                        } label: {
-                            Label("Terminal Options", systemImage: "ellipsis.circle")
+                        .defaultScrollAnchor(.topLeading)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .background(.black)
+                        .foregroundStyle(.white)
+                        .coordinateSpace(name: "terminal-output")
+                        .onChange(of: output, initial: true) { _, _ in
+                            if followOutput && atLatestOutput { proxy.scrollTo("latest", anchor: .bottomLeading) }
+                        }
+                        .onPreferenceChange(TerminalOutputEnd.self) { bottom in
+                            atLatestOutput = bottom <= viewport.size.height + 16
+                        }
+                        .toolbar {
+                            Menu {
+                                #if os(iOS)
+                                Button("Copy Output") { UIPasteboard.general.string = output }
+                                #endif
+                                Button("Jump to Latest") { proxy.scrollTo("latest", anchor: .bottomLeading) }
+                                Button("Increase Text Size") { textSize = min(22, textSize + 1) }
+                                Button("Decrease Text Size") { textSize = max(11, textSize - 1) }
+                                Toggle("Follow New Output", isOn: $followOutput)
+                            } label: {
+                                Label("Terminal Options", systemImage: "ellipsis.circle")
+                            }
                         }
                     }
                 }
+            } else if let reason = connection.outputError {
+                ContentUnavailableView("Output Unavailable", systemImage: "lock", description: Text(reason))
             } else if terminal != nil {
                 ProgressView("Loading terminal…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -390,8 +406,12 @@ private struct TerminalDetail: View {
 
             if let terminal {
                 Divider()
-                if terminal.isRunning {
+                if connection.isViewOnly {
+                    Text("View-only access").font(.footnote).foregroundStyle(.secondary).padding(12)
+                } else if terminal.isRunning && connection.outputError == nil {
                     controls
+                } else if terminal.isRunning {
+                    EmptyView()
                 } else {
                     Text("Shell exited")
                         .font(.footnote)

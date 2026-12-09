@@ -210,12 +210,35 @@ private actor RequestLog {
         return (data, response)
     }
     let devices = try await directory.list(token: "user-token")
-    #expect(devices == [AccountDevice(id: id, name: "My Mac", pairingLinks: ["fixture"])])
+    #expect(devices == [AccountDevice(id: id, name: "My Mac")])
     let first = await requests.values.first
     let request = try #require(first)
     #expect(request.url?.path == "/rest/v1/omux_account_devices")
     #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer user-token")
     #expect(request.url?.query?.contains("seen_at=gt.") == true)
+}
+
+@Test func deviceDirectoryRetriesLegacyPresenceWithoutSharingPairingCredentials() async throws {
+    let project = try SupabaseProject(url: "https://workspace.supabase.co", publicKey: "sb_publishable_fixture")
+    let owner = UUID()
+    let session = try JSONDecoder().decode(SupabaseIdentity.self, from: Data(#"{"id":"\#(owner)"}"#.utf8))
+    let account = SupabaseAccountSession(accessToken: "fixture", refreshToken: "unused", expiresAt: .distantFuture,
+                                         identity: session)
+    let requests = RequestLog()
+    let directory = AccountDevices(project: project) { request in
+        await requests.append(request)
+        let first = await requests.values.count == 1
+        let response = HTTPURLResponse(url: request.url!, statusCode: first ? 400 : 204, httpVersion: nil, headerFields: nil)!
+        let error = #"{"code":"23502","message":"null value in column \"pairing_links\" violates not-null constraint"}"#
+        return (first ? Data(error.utf8) : Data(), response)
+    }
+    try await directory.publish(AccountDevice(id: UUID(), name: "Test Mac"), session: account)
+    let sent = await requests.values
+    #expect(sent.count == 2)
+    let first = try JSONSerialization.jsonObject(with: #require(sent.first?.httpBody)) as? [String: Any]
+    let retry = try JSONSerialization.jsonObject(with: #require(sent.last?.httpBody)) as? [String: Any]
+    #expect(first?["pairing_links"] == nil)
+    #expect(retry?["pairing_links"] as? [String] == ["presence-only"])
 }
 
 @MainActor

@@ -13,9 +13,9 @@ enum OmnixAvatar {
             request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
             if let (data, response) = try? await SupabaseAuthAPI.secureData(for: request),
                (response as? HTTPURLResponse)?.statusCode == 200,
-               let profile = try? JSONDecoder().decode(Profile.self, from: data),
-               let avatar = profile.avatar_url, let image = await load(avatar) {
-                return image
+               let profile = try? JSONDecoder().decode(Profile.self, from: data) {
+                guard let avatar = profile.avatar_url, !avatar.isEmpty else { return nil }
+                if let image = await load(avatar) { return image }
             }
             let endpoint = project.url.appending(path: "rest/v1/profiles").appending(queryItems: [
                 .init(name: "id", value: "eq.\(session.identity.id.uuidString)"),
@@ -31,6 +31,7 @@ enum OmnixAvatar {
                let avatar = row.avatar_url, let image = await load(avatar) {
                 return image
             }
+            return nil
         }
         if let avatar = session.identity.avatarURL { return await load(avatar) }
         return nil
