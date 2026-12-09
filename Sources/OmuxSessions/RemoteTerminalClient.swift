@@ -141,8 +141,9 @@ public final class RemoteTerminalClient {
         return sessions
     }
 
-    public func screen(for id: UUID, includeAppearance: Bool = false) async throws -> TerminalSnapshot {
-        let reply = try await request(.screen, sessionID: id, includeAppearance: includeAppearance ? true : nil)
+    public func screen(for id: UUID, includeAppearance: Bool = false, includeScrollback: Bool = false) async throws -> TerminalSnapshot {
+        let reply = try await request(.screen, sessionID: id, includeAppearance: includeAppearance ? true : nil,
+                                      includeScrollback: includeScrollback ? true : nil)
         guard let screen = reply.screen else { throw RemoteSessionError.invalidMessage }
         return screen
     }
@@ -164,13 +165,13 @@ public final class RemoteTerminalClient {
 
     func request(_ operation: RemoteRequest.Operation, sessionID: UUID? = nil, bytes: Data? = nil,
                  attentionID: UUID? = nil, replyID: UUID? = nil,
-                 includeAppearance: Bool? = nil, attachmentName: String? = nil,
+                 includeAppearance: Bool? = nil, includeScrollback: Bool? = nil, attachmentName: String? = nil,
                  previewPort: UInt16? = nil, timeout: Duration = .seconds(8)) async throws -> RemoteReply {
         guard connected, let peer, pending.count < 8 else { throw RemoteSessionError.disconnected }
         let id = UUID()
         let request = RemoteRequest(id: id, operation: operation, sessionID: sessionID, bytes: bytes,
                                     attentionID: attentionID, replyID: replyID, includeAppearance: includeAppearance,
-                                    attachmentName: attachmentName, previewPort: previewPort)
+                                    includeScrollback: includeScrollback, attachmentName: attachmentName, previewPort: previewPort)
         let reply = try await withCheckedThrowingContinuation { continuation in
             pending[id] = continuation
             timeouts[id] = Task { [weak self, weak peer] in

@@ -80,6 +80,7 @@ struct RemoteRequest: Codable {
     var attentionID: UUID? = nil
     var replyID: UUID? = nil
     var includeAppearance: Bool? = nil
+    var includeScrollback: Bool? = nil
     var attachmentName: String? = nil
     var previewPort: UInt16? = nil
 }

@@ -131,7 +131,7 @@ final class MobileConnection {
             return
         }
         do {
-            let snapshot = try await client.screen(for: id)
+            let snapshot = try await client.screen(for: id, includeScrollback: true)
             guard generation == attempt, selected == id else { return }
             screen = snapshot
             outputError = nil

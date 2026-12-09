@@ -11,13 +11,19 @@ struct MobileAccessView: View {
     let workspaceID: UUID
     @Environment(\.dismiss) private var dismiss
     @AppStorage(TailscaleSession.preference) private var connectTailscale = false
-    @ViewState private var address = ""
+    @ViewState private var selectedAddress: String?
     @ViewState private var addresses: [String] = []
     @ViewState private var copied = false
     @ViewState private var confirmationCode = ""
     @ViewState private var qr: NSImage?
     @ViewState private var currentWorkspaceOnly = true
     @ViewState private var readOnly = true
+
+    private var address: String {
+        if let approved = host.approvedAddress { return approved }
+        if let selectedAddress, addresses.contains(selectedAddress) { return selectedAddress }
+        return addresses.first ?? ""
+    }
 
     private var pairing: SessionPairing? { host.pairing(for: address) }
 
@@ -34,13 +40,21 @@ struct MobileAccessView: View {
                     .font(.headline)
                 Text("Invitations expire after two minutes. Confirm the code shown on your phone.")
                     .foregroundStyle(.secondary)
-                Picker("Network", selection: $address) {
+                Picker("Network", selection: Binding(get: { address }, set: { selectedAddress = $0 })) {
+                    if !address.isEmpty, !addresses.contains(address) {
+                        Text("Previously selected network is unavailable").tag(address)
+                    }
                     ForEach(addresses, id: \.self) { value in
                         Text("\(Self.isPrivateTunnelAddress(value) ? "Tailscale" : "Local network") · \(value)").tag(value)
                     }
                     if addresses.isEmpty { Text("No available network").tag("") }
                 }
                 .disabled(host.approvedAddress != nil)
+                Text(Self.isPrivateTunnelAddress(address)
+                     ? "Use Tailscale on both devices to connect from another network."
+                     : "This network works on the same Wi-Fi. Choose Tailscale to connect from elsewhere.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                 Toggle("Current workspace only", isOn: $currentWorkspaceOnly)
                     .disabled(host.starting || host.invitationPort != nil)
                 if currentWorkspaceOnly {
@@ -59,7 +73,7 @@ struct MobileAccessView: View {
                     Button("Create Invitation") {
                         host.issueInvitation(access: .init(workspaceID: currentWorkspaceOnly ? workspaceID : nil,
                                                            readOnly: readOnly), address: address)
-                    }.buttonStyle(.borderedProminent).disabled(address.isEmpty)
+                    }.buttonStyle(.borderedProminent).disabled(!addresses.contains(address))
                 }
                 if host.waitingForApproval {
                     TextField("Code shown on your phone", text: $confirmationCode)
@@ -163,9 +177,6 @@ struct MobileAccessView: View {
 
     private func refreshAddresses() {
         addresses = Self.ipv4Addresses()
-        if address.isEmpty {
-            address = addresses.first { !Self.isPrivateTunnelAddress($0) } ?? addresses.first ?? ""
-        }
     }
 
     static func isPrivateTunnelAddress(_ address: String) -> Bool {

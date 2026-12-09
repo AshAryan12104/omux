@@ -320,6 +320,14 @@ private struct TerminalList: View {
     }
 }
 
+private struct TerminalOutputEnd: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
 private struct TerminalDetail: View {
     let connection: MobileConnection
     let terminalID: UUID
@@ -327,6 +335,7 @@ private struct TerminalDetail: View {
     @ViewState private var input = ""
     @AppStorage("terminalTextSize") private var textSize = 14
     @AppStorage("followTerminalOutput") private var followOutput = true
+    @ViewState private var atLatestOutput = true
 
     private var terminal: TerminalSessionInfo? {
         connection.terminals.first { $0.id == terminalID }
@@ -339,37 +348,50 @@ private struct TerminalDetail: View {
     var body: some View {
         VStack(spacing: 0) {
             if let screen = connection.screen, screen.session.id == terminalID {
-                let output = screen.lines.reversed().drop(while: \.isEmpty).reversed().joined(separator: "\n")
-                ScrollViewReader { proxy in
-                    ScrollView([.vertical, .horizontal]) {
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(verbatim: output)
-                                .font(.system(size: Double(textSize), design: .monospaced))
-                                .lineSpacing(2)
-                                .fixedSize(horizontal: true, vertical: true)
-                                .textSelection(.enabled)
-                            Color.clear.frame(width: 1, height: 1).id("latest")
+                let visibleLines = screen.lines.reversed().drop(while: \.isEmpty).reversed()
+                let output = ((screen.scrollback ?? []) + visibleLines).joined(separator: "\n")
+                GeometryReader { viewport in
+                    ScrollViewReader { proxy in
+                        ScrollView([.vertical, .horizontal]) {
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(verbatim: output)
+                                    .font(.system(size: Double(textSize), design: .monospaced))
+                                    .lineSpacing(2)
+                                    .fixedSize(horizontal: true, vertical: true)
+                                    .textSelection(.enabled)
+                                Color.clear.frame(width: 1, height: 1).id("latest")
+                                    .background {
+                                        GeometryReader { marker in
+                                            Color.clear.preference(key: TerminalOutputEnd.self,
+                                                                   value: marker.frame(in: .named("terminal-output")).maxY)
+                                        }
+                                    }
+                            }
+                            .padding(16)
                         }
-                        .padding(16)
-                    }
-                    .defaultScrollAnchor(.topLeading)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .background(.black)
-                    .foregroundStyle(.white)
-                    .onChange(of: output) { _, _ in
-                        if followOutput { proxy.scrollTo("latest", anchor: .bottomLeading) }
-                    }
-                    .toolbar {
-                        Menu {
-                            #if os(iOS)
-                            Button("Copy Output") { UIPasteboard.general.string = output }
-                            #endif
-                            Button("Jump to Latest") { proxy.scrollTo("latest", anchor: .bottomLeading) }
-                            Button("Increase Text Size") { textSize = min(22, textSize + 1) }
-                            Button("Decrease Text Size") { textSize = max(11, textSize - 1) }
-                            Toggle("Follow New Output", isOn: $followOutput)
-                        } label: {
-                            Label("Terminal Options", systemImage: "ellipsis.circle")
+                        .defaultScrollAnchor(.topLeading)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .background(.black)
+                        .foregroundStyle(.white)
+                        .coordinateSpace(name: "terminal-output")
+                        .onChange(of: output, initial: true) { _, _ in
+                            if followOutput && atLatestOutput { proxy.scrollTo("latest", anchor: .bottomLeading) }
+                        }
+                        .onPreferenceChange(TerminalOutputEnd.self) { bottom in
+                            atLatestOutput = bottom <= viewport.size.height + 16
+                        }
+                        .toolbar {
+                            Menu {
+                                #if os(iOS)
+                                Button("Copy Output") { UIPasteboard.general.string = output }
+                                #endif
+                                Button("Jump to Latest") { proxy.scrollTo("latest", anchor: .bottomLeading) }
+                                Button("Increase Text Size") { textSize = min(22, textSize + 1) }
+                                Button("Decrease Text Size") { textSize = max(11, textSize - 1) }
+                                Toggle("Follow New Output", isOn: $followOutput)
+                            } label: {
+                                Label("Terminal Options", systemImage: "ellipsis.circle")
+                            }
                         }
                     }
                 }

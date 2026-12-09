@@ -41,6 +41,7 @@ public struct TerminalSnapshot: Codable, Sendable {
     public let sequence: UInt64
     public let lines: [String]
     public var appearance: TerminalAppearance? = nil
+    public var scrollback: [String]? = nil
 }
 
 public struct TerminalEvent: Codable, Sendable {
@@ -68,6 +69,7 @@ public final class SessionHub {
     private struct Endpoint {
         var info: TerminalSessionInfo
         let screen: () -> [String]
+        let scrollback: (() -> [String])?
         let appearance: (() -> TerminalAppearance?)?
         let write: (Data) -> Void
         let attach: ((URL) -> Bool)?
@@ -89,10 +91,11 @@ public final class SessionHub {
         endpoints.values.map { visibleInfo($0.info) }.sorted { $0.id.uuidString < $1.id.uuidString }
     }
 
-    public func snapshot(for id: UUID, includeAppearance: Bool = false) -> TerminalSnapshot? {
+    public func snapshot(for id: UUID, includeAppearance: Bool = false, includeScrollback: Bool = false) -> TerminalSnapshot? {
         guard let endpoint = endpoints[id] else { return nil }
         return TerminalSnapshot(session: visibleInfo(endpoint.info), sequence: sequence, lines: endpoint.screen(),
-                                appearance: includeAppearance ? endpoint.appearance?() : nil)
+                                appearance: includeAppearance ? endpoint.appearance?() : nil,
+                                scrollback: includeScrollback ? endpoint.scrollback?() : nil)
     }
 
     /// Subscribe before enumerating sessions. If a consumer misses a sequence, it can
@@ -148,9 +151,10 @@ public final class SessionHub {
 
     public func register(_ info: TerminalSessionInfo, screen: @escaping () -> [String],
                          appearance: (() -> TerminalAppearance?)? = nil,
+                         scrollback: (() -> [String])? = nil,
                          attach: ((URL) -> Bool)? = nil,
                          write: @escaping (Data) -> Void) {
-        endpoints[info.id] = Endpoint(info: info, screen: screen, appearance: appearance, write: write, attach: attach)
+        endpoints[info.id] = Endpoint(info: info, screen: screen, scrollback: scrollback, appearance: appearance, write: write, attach: attach)
         emit(.opened, info: info)
     }
 

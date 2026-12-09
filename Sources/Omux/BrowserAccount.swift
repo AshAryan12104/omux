@@ -159,7 +159,7 @@ final class BrowserAccount {
         }
     }
 
-    func startSignIn() async {
+    func startSignIn(chooseAccount: Bool = false) async {
         guard (phase == .signedOut || (phase == .signedIn && needsAuthorization)), let project else { return }
         guard let chrome = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") else {
             message = BrowserAuthError.chromeMissing.localizedDescription
@@ -178,7 +178,7 @@ final class BrowserAccount {
             self.message = "Sign-in timed out. Start again when you’re ready."
         }
         do {
-            _ = try await NSWorkspace.shared.open([attempt.authorizationURL(for: project)],
+            _ = try await NSWorkspace.shared.open([attempt.authorizationURL(for: project, chooseAccount: chooseAccount)],
                                                  withApplicationAt: chrome, configuration: .init())
         } catch {
             guard pending?.id == attempt.id else { return }
@@ -319,6 +319,6 @@ final class BrowserAccount {
         guard let current = try? await validSession(), current.identity.id == id else { return }
         let image = await OmnixAvatar.image(for: current, project: project)
         guard phase == .signedIn, session?.identity.id == current.identity.id, self.project == project else { return }
-        if let image { avatar = image }
+        avatar = image
     }
 }

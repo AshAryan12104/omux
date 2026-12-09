@@ -333,7 +333,7 @@ final class TerminalSession: Identifiable, @preconcurrency LocalProcessTerminalV
         hub.register(info, screen: { [weak self] in self?.screen() ?? [] }, appearance: { [weak self] in
             guard let self else { return nil }
             return TerminalScreenColors.capture(self.view, profile: self.terminalProfile)
-        }, attach: self.connection?.sshEndpoint == nil ? { [weak self] file in
+        }, scrollback: { [weak self] in self?.remoteScrollback() ?? [] }, attach: self.connection?.sshEndpoint == nil ? { [weak self] file in
             self?.view.insertAttachmentPaths([file]) == true
         } : nil, write: { [weak self] bytes in
             self?.send(bytes)
@@ -351,12 +351,28 @@ final class TerminalSession: Identifiable, @preconcurrency LocalProcessTerminalV
 
     private func screen() -> [String] {
         let terminal = view.getTerminal()
-        return (0..<terminal.rows).map { index in
-            terminal.getLine(row: index)?.translateToString(
-                trimRight: true, skipNullCellsFollowingWide: true,
-                characterProvider: { terminal.getCharacter(for: $0) }
-            ).replacingOccurrences(of: "\u{0}", with: " ") ?? ""
+        return (0..<terminal.rows).map { text(of: terminal.getLine(row: $0), in: terminal) }
+    }
+
+    private func text(of line: BufferLine?, in terminal: Terminal) -> String {
+        line?.translateToString(trimRight: true, skipNullCellsFollowingWide: true,
+                                characterProvider: { terminal.getCharacter(for: $0) })
+            .replacingOccurrences(of: "\u{0}", with: " ") ?? ""
+    }
+
+    private func remoteScrollback() -> [String] {
+        let terminal = view.getTerminal()
+        guard !terminal.isCurrentBufferAlternate else { return [] }
+        let visibleStart = terminal.getTopVisibleRow()
+        var lines: [String] = []
+        var remainingBytes = 64 * 1024
+        for row in (max(0, visibleStart - 400)..<visibleStart).reversed() {
+            let value = text(of: terminal.bufferLine(atRow: row), in: terminal)
+            remainingBytes -= value.utf8.count + 1
+            if remainingBytes < 0 { break }
+            lines.append(value)
         }
+        return lines.reversed()
     }
 
     func showFind(query: String? = nil) {

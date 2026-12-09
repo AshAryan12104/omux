@@ -147,6 +147,7 @@ public final class RemoteSessionHost {
         let route = routes.removeValue(forKey: id)
         route?.listener.cancel()
         devices.removeAll { $0.id == id }
+        if routes.isEmpty { approvedAddress = nil }
         for peer in peerRoutes.filter({ $0.value == id }).keys { peers[peer]?.close() }
     }
 
@@ -396,7 +397,8 @@ public final class RemoteSessionHost {
         case .redeem, .authenticate:
             reply.error = "Create a pairing invitation on the Mac."
         case .screen:
-            if let id = request.sessionID, let screen = hub.snapshot(for: id, includeAppearance: request.includeAppearance == true) {
+            if let id = request.sessionID, let screen = hub.snapshot(for: id,
+                    includeAppearance: request.includeAppearance == true, includeScrollback: request.includeScrollback == true) {
                 reply.screen = screen
             }
             else { reply.error = "This terminal is no longer available." }

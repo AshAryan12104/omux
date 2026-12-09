@@ -6,6 +6,29 @@ import Testing
 
 @MainActor
 @Suite struct MacTerminalConnectionTests {
+    @Test func mobileScreenIncludesHistoryWhenRequested() async throws {
+        let fixture = try MacTerminalConnectionFixture()
+        let client = RemoteTerminalClient()
+        defer {
+            client.disconnect()
+            fixture.close()
+        }
+
+        let invitation = try await fixture.start()
+        _ = try await pair(client, to: invitation, on: fixture.host)
+        let terminal = try await fixture.listShell(using: client, step: "Find the shell for mobile scrollback")
+        let command = #"printf '\nOMUX_OLD_LINE\n'; i=0; while [ "$i" -lt 96 ]; do printf 'history filler %s\n' "$i"; i=$((i + 1)); done; printf 'OMUX_CURRENT_LINE\n'"#
+        try await fixture.send(command, using: client, step: "Write enough output to scroll")
+        _ = try await fixture.snapshot(from: client, step: "Wait for the newest output") { $0 == "OMUX_CURRENT_LINE" }
+
+        let screenOnly = try await client.screen(for: terminal.id)
+        let screenWithHistory = try await client.screen(for: terminal.id, includeScrollback: true)
+        #expect(screenOnly.scrollback == nil)
+        #expect(!screenWithHistory.lines.contains("OMUX_OLD_LINE"))
+        #expect(screenWithHistory.scrollback?.contains("OMUX_OLD_LINE") == true)
+        #expect(screenWithHistory.lines.contains("OMUX_CURRENT_LINE"))
+    }
+
     @Test func reconnectPreservesTheSameRunningShell() async throws {
         let fixture = try MacTerminalConnectionFixture()
         let first = RemoteTerminalClient()

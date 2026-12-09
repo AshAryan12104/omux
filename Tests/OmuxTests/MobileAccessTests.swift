@@ -47,6 +47,19 @@ import Testing
 }
 
 @MainActor
+@Test func cancellingTheOnlyInvitationUnlocksNetworkSelection() async throws {
+    let host = RemoteSessionHost(hub: SessionHub())
+    host.start()
+    defer { host.stop() }
+
+    host.issueInvitation(access: .init())
+    #expect(host.approvedAddress == "127.0.0.1")
+    host.cancelInvitation()
+    #expect(host.approvedAddress == nil)
+    #expect(host.enabled)
+}
+
+@MainActor
 @Test func anUnusedInvitationExpires() async throws {
     let host = RemoteSessionHost(hub: SessionHub(), invitationLifetime: .seconds(4))
     defer { host.stop() }
