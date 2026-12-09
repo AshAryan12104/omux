@@ -120,6 +120,7 @@ public final class MainActivity extends ComponentActivity {
     private boolean remembered;
     private String pairingLink;
     private String currentId;
+    private final TerminalDrafts drafts = new TerminalDrafts();
     private String connectionError;
     private List<TerminalClient.Terminal> terminals = Collections.emptyList();
 
@@ -195,6 +196,8 @@ public final class MainActivity extends ComponentActivity {
     protected void onDestroy() {
         if (client != null) client.close();
         client = null;
+        drafts.clear();
+        input = null;
         handler.removeCallbacksAndMessages(null);
         network.shutdownNow();
         updateNetwork.shutdownNow();
@@ -733,6 +736,7 @@ public final class MainActivity extends ComponentActivity {
         refreshing = false;
         sending = false;
         currentId = null;
+        drafts.clear();
         terminals = Collections.emptyList();
         terminalQuery = "";
         connectionError = error;
@@ -907,7 +911,27 @@ public final class MainActivity extends ComponentActivity {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
         input = field("Command or reply", false);
-        input.setImeOptions(EditorInfo.IME_ACTION_SEND);
+        input.setSaveEnabled(false);
+        String terminalId = currentId;
+        TerminalClient composerClient = client;
+        EditText composerInput = input;
+        if (terminalId != null) {
+            TerminalDrafts.Draft draft = drafts.get(terminalId);
+            if (draft != null) {
+                input.setText(draft.text);
+                input.setSelection(input.length());
+            }
+            input.addTextChangedListener(new TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+                @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
+                    if (client == composerClient && input == composerInput && terminalId.equals(currentId)) {
+                        drafts.update(terminalId, text.toString());
+                    }
+                }
+                @Override public void afterTextChanged(Editable text) {}
+            });
+        }
+        input.setImeOptions(EditorInfo.IME_ACTION_SEND | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
         input.setOnEditorActionListener((view, action, event) -> {
             if (action != EditorInfo.IME_ACTION_SEND) return false;
             sendCommand();
@@ -957,14 +981,14 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void sendCommand() {
-        String draft = input.getText().toString();
-        if (!draft.isEmpty()) submit(draft + "\r", draft);
+        TerminalDrafts.Draft draft = drafts.get(currentId);
+        if (draft != null) submit(draft.text + "\r", draft);
     }
 
-    private void submit(String value, String draft) {
+    private void submit(String value, TerminalDrafts.Draft draft) {
         TerminalClient attempt = client;
         TerminalClient.Terminal terminal = selectedTerminal();
-        if (attempt == null || terminal == null || !terminal.running() || sending) return;
+        if (attempt == null || terminal == null || !terminal.running() || sending || input == null) return;
         sending = true;
         showInputStatus(null);
         updateTerminal(null);
@@ -974,8 +998,9 @@ public final class MainActivity extends ComponentActivity {
                 runOnUiThread(() -> {
                     if (client != attempt) return;
                     sending = false;
-                    if (terminal.id().equals(currentId)) {
-                        if (draft != null && draft.contentEquals(input.getText())) input.setText("");
+                    boolean cleared = drafts.confirmed(terminal.id(), draft);
+                    if (input != null) {
+                        if (cleared && terminal.id().equals(currentId)) input.setText("");
                         updateTerminal(null);
                     }
                     scheduleRefresh(0);
@@ -984,8 +1009,8 @@ public final class MainActivity extends ComponentActivity {
                 runOnUiThread(() -> {
                     if (client != attempt) return;
                     sending = false;
-                    if (terminal.id().equals(currentId)) {
-                        showInputStatus(error.getMessage());
+                    if (input != null) {
+                        if (terminal.id().equals(currentId)) showInputStatus(error.getMessage());
                         updateTerminal(null);
                     }
                 });
@@ -1003,6 +1028,7 @@ public final class MainActivity extends ComponentActivity {
     }
 
     private void page(String heading, String action, Runnable perform) {
+        input = null;
         back.setEnabled(panel != Panel.DEVICES || (connected ? currentId != null : client != null));
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(BACKGROUND);
