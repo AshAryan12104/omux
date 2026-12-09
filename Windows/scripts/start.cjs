@@ -17,7 +17,10 @@ function start() {
   // An inherited Node-mode flag would run Electron as Node instead of opening a window.
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
-  const child = spawn(executable, [root], { cwd: root, env, stdio: 'inherit', windowsHide: true });
+  console.log(`[Omux launch] Starting Electron from ${executable}`);
+  // This is the user-facing desktop app, so do not request a hidden Windows launch.
+  const child = spawn(executable, [root], { cwd: root, env, stdio: 'inherit', windowsHide: false });
+  child.once('spawn', () => console.log(`[Omux launch] Electron process ${child.pid} started; waiting for the desktop window.`));
   child.once('error', error => {
     console.error(`[Omux launch] Could not start Electron: ${error.message}`);
     process.exitCode = 1;

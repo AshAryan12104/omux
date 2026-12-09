@@ -91,8 +91,10 @@ async function desktop(options = {}) {
     async loadURL(url) {
       events.url = url;
       if (options.failLoad) throw new Error('fixture load failure');
+      if (options.pendingLoad) await new Promise(() => {});
     }
     show() { events.shown = true; }
+    focus() { events.focused = true; }
     isDestroyed() { return false; }
   }
   const electron = {
@@ -116,7 +118,9 @@ async function desktop(options = {}) {
       }
       return require(name);
     },
-    __dirname: path.join(root, 'dist'), Response, console: { error() {} }
+    __dirname: path.join(root, 'dist'), Response, console: { error() {}, log() {} },
+    setTimeout: callback => { events.timeout = callback; return { unref() {} }; },
+    clearTimeout: () => { events.timeoutCleared = true; }
   });
   await new Promise(resolve => setImmediate(resolve));
   return { app, events };
@@ -126,6 +130,8 @@ test('desktop boundary isolates the renderer and denies navigation and permissio
   const { app, events } = await desktop();
   assert.equal(events.url, APP_URL);
   assert.equal(events.shown, true);
+  assert.equal(events.focused, true);
+  assert.equal(events.timeoutCleared, true);
   const preferences = events.configuration.webPreferences;
   assert.equal(preferences.sandbox, true);
   assert.equal(preferences.contextIsolation, true);
@@ -180,4 +186,33 @@ test('preload exposes only static runtime metadata', () => {
   assert.equal(bridge.name, 'omux');
   assert.deepEqual(Object.keys(bridge.value).sort(), ['electronVersion', 'platform']);
   assert.equal(Object.isFrozen(bridge.value), true);
+});
+
+test('a stalled page load fails visibly instead of waiting forever with a hidden window', async () => {
+  const { events } = await desktop({ pendingLoad: true });
+  assert.equal(events.shown, undefined);
+  events.timeout();
+  assert.equal(events.exit, 1);
+  assert.match(events.dialog.message, /No ready window after 20 seconds/);
+});
+
+test('launcher requests a visible desktop process and removes inherited Node mode', () => {
+  let options;
+  const child = new EventEmitter();
+  const environment = { ELECTRON_RUN_AS_NODE: '1', PATH: 'fixture' };
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'scripts/start.cjs'), 'utf8'), {
+    __dirname: path.join(root, 'scripts'),
+    require: name => {
+      if (name === 'electron') return 'fixture-electron.exe';
+      if (name === 'node:fs') return { existsSync: () => true };
+      if (name === 'node:child_process') return { spawn: (_file, _args, value) => { options = value; return child; } };
+      return require(name);
+    },
+    process: { platform: 'win32', arch: 'x64', env: environment },
+    console: { log() {}, error() {} }
+  });
+  assert.equal(options.windowsHide, false);
+  assert.equal(options.env.ELECTRON_RUN_AS_NODE, undefined);
+  assert.equal(options.env.PATH, 'fixture');
+  assert.equal(environment.ELECTRON_RUN_AS_NODE, '1');
 });

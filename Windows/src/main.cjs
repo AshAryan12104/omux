@@ -12,10 +12,16 @@ app.setAppUserModelId('in.co.omni-x.omux');
 app.setPath('userData', path.join(app.getPath('appData'), 'Omux'));
 let window;
 let failing = false;
+let startupTimer;
+
+console.log('[Omux startup] Main process loaded. Waiting for Electron readiness.');
+startupTimer = setTimeout(() => failStartup('Wait for desktop startup', new Error('No ready window after 20 seconds. Include the startup output in your bug report.')), 20_000);
+startupTimer.unref();
 
 function failStartup(step, error) {
   if (failing) return;
   failing = true;
+  clearTimeout(startupTimer);
   const message = `${step}: ${error.message || String(error)}\n\nFrom Windows, run npm run build and npm start again. See Windows/README.md for requirements.`;
   console.error(`[Omux startup] ${message}`);
   dialog.showErrorBox('Omux could not start', message);
@@ -23,6 +29,7 @@ function failStartup(step, error) {
 }
 
 async function openWindow() {
+  console.log('[Omux startup] Electron ready. Configuring local assets.');
   session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   session.defaultSession.setPermissionCheckHandler(() => false);
   protocol.handle('omux', async request => {
@@ -49,6 +56,7 @@ async function openWindow() {
       webSecurity: true, webviewTag: false
     }
   });
+  console.log('[Omux startup] Desktop window created. Loading bundled page.');
   window.setMenu(null);
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', event => event.preventDefault());
@@ -57,7 +65,12 @@ async function openWindow() {
   window.webContents.on('render-process-gone', (_event, details) => failStartup('Run renderer', new Error(details.reason)));
   window.on('closed', () => { window = null; });
   await window.loadURL(APP_URL);
-  if (!failing && window && !window.isDestroyed()) window.show();
+  if (!failing && window && !window.isDestroyed()) {
+    window.show();
+    window.focus();
+    clearTimeout(startupTimer);
+    console.log('[Omux startup] Desktop page loaded; window shown.');
+  }
 }
 
 app.whenReady().then(openWindow).catch(error => failStartup('Create desktop window', error));
