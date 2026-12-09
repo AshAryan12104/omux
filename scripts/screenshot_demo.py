@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -101,7 +102,14 @@ def main() -> int:
     if not 0 <= args.port <= 65535:
         parser.error("--port must be between 0 and 65535")
 
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), DemoHandler)
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", args.port), DemoHandler)
+    except OSError as error:
+        if error.errno != errno.EADDRINUSE:
+            raise
+        parser.exit(1, f"Port {args.port} is already in use.\n"
+                    "Use this command to choose a free port.\n"
+                    "python3 scripts/screenshot_demo.py --port 0\n")
     host, port = server.server_address[:2]
     print(f"Omux screenshot demo: http://{host}:{port}/", flush=True)
     print("Serving loopback only. Press Ctrl-C to stop.", flush=True)
