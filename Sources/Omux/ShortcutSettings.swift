@@ -4,7 +4,7 @@ import SwiftUI
 enum WorkspaceShortcut: String, CaseIterable, Identifiable {
     case newWindow, newWorkspace, commandPalette, searchTerminals, splitRight, splitDown, paneZoom
     case newTerminalTab, newBrowserTab, closeTab, previousTab, nextTab, toggleWindows, toggleFiles
-    case openFolder, splitLeft, splitUp, findInTab, browserAddress, browserReload
+    case openFolder, splitLeft, splitUp, findInTab, editWorkspaceDetails, browserAddress, browserReload, browserReloadFromOrigin
     case focusBack, focusForward, recentlyClosed, notifications, agentInbox, taskManager, tmuxMirror
 
     var id: Self { self }
@@ -29,8 +29,10 @@ enum WorkspaceShortcut: String, CaseIterable, Identifiable {
         case .splitLeft: "Split Left"
         case .splitUp: "Split Up"
         case .findInTab: "Find in Tab"
+        case .editWorkspaceDetails: "Edit Workspace Details"
         case .browserAddress: "Focus Browser Address"
         case .browserReload: "Reload Browser"
+        case .browserReloadFromOrigin: "Reload Browser from Origin"
         case .focusBack: "Focus Back"
         case .focusForward: "Focus Forward"
         case .recentlyClosed: "Recently Closed"
@@ -59,8 +61,10 @@ enum WorkspaceShortcut: String, CaseIterable, Identifiable {
         case .toggleFiles: "cmd+shift+e"
         case .openFolder: "cmd+o"
         case .findInTab: "cmd+f"
+        case .editWorkspaceDetails: "cmd+shift+r"
         case .browserAddress: "cmd+l"
         case .browserReload: "cmd+r"
+        case .browserReloadFromOrigin: "cmd+option+shift+r"
         case .focusBack: "cmd+["
         case .focusForward: "cmd+]"
         case .notifications: "cmd+i"
@@ -82,7 +86,17 @@ struct WorkspaceShortcuts {
     }
 
     func binding(for action: WorkspaceShortcut) -> String {
-        overrides[action.rawValue] ?? action.defaultBinding
+        if let value = overrides[action.rawValue] { return value }
+        if action == .editWorkspaceDetails || action == .browserReloadFromOrigin,
+           let stroke = Self.parse(action.defaultBinding),
+           WorkspaceShortcut.allCases.contains(where: { other in
+               guard let value = overrides[other.rawValue] else { return false }
+               return Self.parse(value) == stroke || Self.chord(value)?.prefix == stroke
+           }) {
+            // Older versions allowed custom bindings on these two previously unregistered keys.
+            return "none"
+        }
+        return action.defaultBinding
     }
 
     func shortcut(for action: WorkspaceShortcut) -> KeyboardShortcut? {
@@ -97,7 +111,7 @@ struct WorkspaceShortcuts {
             return Self.strokes(value).map(Self.strokeLabel).joined(separator: " ")
         }
         guard shortcut(for: action) != nil else { return nil }
-        return Self.strokeLabel(value)
+        return Self.strokeLabel(Self.parse(value) == nil ? action.defaultBinding : value.lowercased())
     }
 
     func title(_ title: String, for action: WorkspaceShortcut) -> String {

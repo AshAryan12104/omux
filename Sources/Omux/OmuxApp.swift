@@ -63,9 +63,17 @@ private struct WorkspaceCommands: Commands {
     @Environment(\.openWindow) private var openWindow
     private var model: AppModel { windows.active }
     @AppStorage(WorkspaceShortcuts.defaultsKey) private var storedShortcuts = ""
+    private var shortcuts: WorkspaceShortcuts { WorkspaceShortcuts(storedShortcuts) }
 
     private func shortcut(_ action: WorkspaceShortcut) -> KeyboardShortcut? {
-        WorkspaceShortcuts(storedShortcuts).shortcut(for: action)
+        shortcuts.shortcut(for: action)
+    }
+
+    private func menuTitle(_ title: String, for action: WorkspaceShortcut) -> String {
+        if WorkspaceShortcuts.chord(shortcuts.binding(for: action)) != nil {
+            return shortcuts.title(title, for: action)
+        }
+        return title
     }
 
     var body: some Commands {
@@ -127,8 +135,8 @@ private struct WorkspaceCommands: Commands {
                 }
             }
             .disabled(model.activeTerminal == nil)
-            Button("Edit Workspace Details…", action: model.editWorkspaceDetails)
-                .keyboardShortcut("r", modifiers: [.command, .shift])
+            Button(menuTitle("Edit Workspace Details…", for: .editWorkspaceDetails), action: model.editWorkspaceDetails)
+                .keyboardShortcut(shortcut(.editWorkspaceDetails))
             Button("Git Changes…") { model.showGitDiff() }
             Button(model.active.tmuxMirror == nil ? "Mirror tmux Panes" : "Show Standard Terminal") {
                 model.active.toggleTmuxMirror()
@@ -184,8 +192,8 @@ private struct WorkspaceCommands: Commands {
                 .keyboardShortcut(shortcut(.browserReload))
                 .disabled(model.activeBrowser?.url == nil)
             Menu("Browser") {
-                Button("Reload from Origin") { model.activeBrowser?.reloadFromOrigin() }
-                    .keyboardShortcut("r", modifiers: [.command, .option, .shift])
+                Button(menuTitle("Reload from Origin", for: .browserReloadFromOrigin)) { model.activeBrowser?.reloadFromOrigin() }
+                    .keyboardShortcut(shortcut(.browserReloadFromOrigin))
                 Divider()
                 Button("Zoom In") { model.activeBrowser?.zoom(by: 1.2) }.keyboardShortcut("+")
                 Button("Zoom Out") { model.activeBrowser?.zoom(by: 1 / 1.2) }.keyboardShortcut("-")
@@ -307,8 +315,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
               let stored = UserDefaults.standard.string(forKey: WorkspaceShortcuts.defaultsKey), !stored.isEmpty,
               let stroke = WorkspaceShortcuts.stroke(for: event) else { return false }
         let shortcuts = WorkspaceShortcuts(stored)
-        let chords = WorkspaceShortcut.allCases.compactMap { action in
-            WorkspaceShortcuts.chord(shortcuts.binding(for: action)).map { (action: action, chord: $0) }
+        let chords: [(action: WorkspaceShortcut, chord: WorkspaceShortcuts.Chord)] = WorkspaceShortcut.allCases.compactMap { action in
+            guard action != .browserReloadFromOrigin || model.activeBrowser?.url != nil,
+                  let chord = WorkspaceShortcuts.chord(shortcuts.binding(for: action)) else { return nil }
+            return (action: action, chord: chord)
         }
         if let prefix = chordPrefix {
             if event.isARepeat, prefix.stroke == stroke, event.timestamp <= prefix.deadline { return true }
@@ -346,8 +356,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .splitLeft: model.split(.left, pane: pane, workspace: workspace)
         case .splitUp: model.split(.up, pane: pane, workspace: workspace)
         case .findInTab: model.findInActiveTab()
+        case .editWorkspaceDetails: model.editWorkspaceDetails()
         case .browserAddress: model.focusBrowserAddress()
         case .browserReload: model.activeBrowser?.reloadOrStop()
+        case .browserReloadFromOrigin: model.activeBrowser?.reloadFromOrigin()
         case .focusBack: model.goBack()
         case .focusForward: model.goForward()
         case .recentlyClosed: model.showsRecentlyClosed = true

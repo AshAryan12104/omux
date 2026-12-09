@@ -36,6 +36,7 @@ Set `OMUX_BUILD_OUTPUT` to stage a build alongside a running copy. For builds di
 | Open browser in a right split | ⇧⌘L |
 | Focus the browser address bar | ⌘L |
 | Reload the browser page | ⌘R |
+| Reload the browser page from origin | ⌥⇧⌘R |
 | Split to the right | ⌘D |
 | Split down | ⇧⌘D |
 | Resize focused pane | ⌃⇧H/J/K/L |
