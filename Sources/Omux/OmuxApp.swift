@@ -1,5 +1,4 @@
 import AppKit
-import Sparkle
 import SwiftUI
 
 @main
@@ -249,6 +248,7 @@ private struct WorkspaceCommands: Commands {
         }
         CommandGroup(after: .appInfo) {
             Button("Check for Updates…", action: updates.check)
+                .disabled(!updates.canCheck)
             Button("Account…") { model.showsAccount = true }
             Button("Mobile Access…") { model.showsMobileAccess = true }
         }
@@ -265,45 +265,6 @@ private struct WorkspaceCommands: Commands {
             return !current.zoomed && current.layout.panes.count > 1
         }
         return model.active.tree.panes.count > 1 && model.active.zoomedPaneID == nil
-    }
-}
-
-@MainActor
-@Observable
-final class DesktopUpdates: NSObject, SPUUpdaterDelegate {
-    private(set) var updateAvailable = false
-
-    @ObservationIgnored private lazy var controller: SPUStandardUpdaterController? = {
-        guard let value = Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String,
-              URL(string: value)?.scheme == "https",
-              let key = Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") as? String,
-              Data(base64Encoded: key)?.count == 32 else { return nil }
-        return SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
-    }()
-
-    func start() { _ = controller }
-
-    func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
-        updateAvailable = !item.isInformationOnlyUpdate
-    }
-
-    func updaterDidNotFindUpdate(_ updater: SPUUpdater) {
-        updateAvailable = false
-    }
-
-    func check() {
-        if let controller {
-            controller.checkForUpdates(nil)
-        } else {
-            let alert = NSAlert()
-            alert.messageText = "Updates are unavailable for this build."
-            alert.informativeText = "This build has no signed update feed configured."
-            alert.addButton(withTitle: "Done")
-            alert.addButton(withTitle: "View Releases")
-            if alert.runModal() == .alertSecondButtonReturn {
-                NSWorkspace.shared.open(URL(string: "https://github.com/bibek200620/omux/releases")!)
-            }
-        }
     }
 }
 

@@ -38,7 +38,7 @@ See the [macOS editor and Files panel](docs/user-guide.md#desktop-controls) in t
 
 The 0.1.0 and 0.1.1 Mac downloads use ad-hoc signing and were released without notarization. The APK uses a debug signature. [Release notes and checksums](https://github.com/bibek200620/omux/releases)
 
-Update-enabled builds offer **Omux → Check for Updates** on Mac and **Account → Check for updates** on Android. See which packages receive updates and how to publish them. [In-app updates](docs/app-updates.md)
+On Mac, a blue dot in the toolbar lets you download an update and relaunch from inside Omux. You can also use **Omux → Check for Updates…** on Mac or **Account → Check for updates** on Android. [In-app updates](docs/app-updates.md)
 
 <details>
 <summary>Build the Mac app from source</summary>
