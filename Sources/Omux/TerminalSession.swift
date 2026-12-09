@@ -215,7 +215,8 @@ final class TerminalSession: Identifiable, @preconcurrency LocalProcessTerminalV
     @ObservationIgnored private(set) var promptRevision = 0
 
     init(directory: URL, workspaceID: UUID, hub: SessionHub, saved: SavedTerminal? = nil,
-         keepAlive: Bool = false, helper: URL? = nil, connection: WorkspaceConnection? = nil) {
+         keepAlive: Bool = false, helper: URL? = nil, connection: WorkspaceConnection? = nil,
+         localCommand: WorkspaceConnection.Command? = nil) {
         id = saved?.id ?? UUID()
         persistence = keepAlive ? PersistentTerminal(id: id, helper: helper) : nil
         self.directory = directory
@@ -263,7 +264,7 @@ final class TerminalSession: Identifiable, @preconcurrency LocalProcessTerminalV
         if environment["LANG"] == nil { environment["LANG"] = "en_US.UTF-8" }
 
         let command = self.connection?.command ?? (self.connection == nil
-            ? WorkspaceConnection.Command(executable: shell, arguments: ["-l"]) : nil)
+            ? localCommand ?? WorkspaceConnection.Command(executable: shell, arguments: ["-l"]) : nil)
         if let command {
             let executable = persistence?.executable.path ?? command.executable
             if persistence != nil {

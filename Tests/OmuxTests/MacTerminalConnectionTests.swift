@@ -1,0 +1,156 @@
+import Foundation
+import Network
+import Testing
+@testable import OmuxSessions
+@testable import Omux
+
+@MainActor
+@Suite struct MacTerminalConnectionTests {
+    @Test func reconnectPreservesTheSameRunningShell() async throws {
+        let fixture = try MacTerminalConnectionFixture()
+        let first = RemoteTerminalClient()
+        let reconnected = RemoteTerminalClient()
+        defer {
+            first.disconnect()
+            reconnected.disconnect()
+            fixture.close()
+        }
+
+        let pairing = try await fixture.start()
+        try await runStep("Connect the first client") { try await first.connect(to: pairing) }
+        let original = try await fixture.listShell(using: first, step: "List the shell on the first connection")
+        #expect(fixture.host.clientCount == 1)
+        #expect(original.workspaceID == fixture.workspaceID)
+        #expect(URL(fileURLWithPath: original.directory).resolvingSymlinksInPath().path == fixture.directory.resolvingSymlinksInPath().path)
+        #expect(original.isRunning)
+
+        let initial = try await fixture.snapshot(from: first, step: "Read the starting snapshot") {
+            $0.hasPrefix("OMUX_READY:")
+        }
+        let ready = try #require(initial.first { $0.hasPrefix("OMUX_READY:") })
+        let pid = try #require(Int32(ready.dropFirst("OMUX_READY:".count)), "The disposable shell did not print its PID.")
+        #expect(pid > 0)
+        #expect(!initial.contains { $0.hasPrefix("OMUX_RESULT:") }, "A command result appeared before input was sent.")
+
+        let command = #"omux_count=$((omux_count + 1)); printf '\nOMUX_RESULT:%s:%s\n' "$$" "$omux_count""#
+        let firstMarker = "OMUX_RESULT:\(pid):1"
+        try await fixture.send(command, using: first, step: "Send the first command")
+        let beforeDisconnect = try await fixture.snapshot(from: first, step: "Read the first command result") { $0 == firstMarker }
+        #expect(beforeDisconnect.filter { $0.hasPrefix("OMUX_RESULT:") } == [firstMarker])
+
+        first.disconnect()
+        await #expect(throws: RemoteSessionError.self, "The disconnected client still received a list reply.") {
+            try await first.sessions()
+        }
+        _ = try await waitFor("Wait for the host to release the disconnected client") {
+            fixture.host.clientCount == 0 ? true : nil
+        }
+        try #require(fixture.host.port == pairing.port && fixture.shell.isRunning, "The host and shell must stay up during disconnect.")
+
+        try await runStep("Pair a fresh client") { try await reconnected.connect(to: pairing) }
+        let restored = try await fixture.listShell(using: reconnected, step: "List the same shell after reconnect")
+        #expect(restored.id == original.id && restored.isRunning)
+        let resumed = try await fixture.snapshot(from: reconnected, step: "Read retained output after reconnect") { $0 == firstMarker }
+        #expect(resumed.contains(ready))
+
+        try await fixture.send(command, using: reconnected, step: "Send a command after reconnect")
+        let countCheck = #"printf '\nOMUX_COUNT_CHECK:%s:%s\n' "$$" "$omux_count""#
+        try await fixture.send(countCheck, using: reconnected, step: "Check the shell counter after the command")
+        let secondMarker = "OMUX_RESULT:\(pid):2"
+        let afterReconnect = try await fixture.snapshot(from: reconnected, step: "Read the counter from the original shell") {
+            $0.hasPrefix("OMUX_COUNT_CHECK:")
+        }
+        #expect(afterReconnect.contains("OMUX_COUNT_CHECK:\(pid):2"), "The original shell should run each command once.")
+        #expect(afterReconnect.filter { $0.hasPrefix("OMUX_RESULT:") } == [firstMarker, secondMarker])
+
+        try await fixture.send("exit", using: reconnected, step: "End the disposable shell")
+        _ = try await waitFor("Wait for the disposable shell to exit") { fixture.shell.isRunning ? nil : true }
+    }
+}
+
+@MainActor
+private struct MacTerminalConnectionFixture {
+    let directory: URL
+    let workspaceID = UUID()
+    let host: RemoteSessionHost
+    let shell: TerminalSession
+
+    init() throws {
+        directory = FileManager.default.temporaryDirectory
+            .appending(path: "omux-terminal-\(UUID())", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        let hub = SessionHub()
+        host = RemoteSessionHost(hub: hub)
+        // An interactive POSIX shell with a clean startup and no echoed input.
+        let script = #"""
+            export ENV=/dev/null PS1='omux-test> ' PS2='' omux_count=0
+            /bin/stty -echo || exit 1
+            printf 'OMUX_READY:%s\n' "$$"
+            exec /bin/sh -i
+            """#
+        shell = TerminalSession(directory: directory, workspaceID: workspaceID, hub: hub,
+                                localCommand: .init(executable: "/bin/sh", arguments: ["-c", script]))
+    }
+
+    func start() async throws -> SessionPairing {
+        try #require(shell.isRunning, "Start the disposable shell.")
+        host.start(listeningOn: .hostPort(host: .ipv4(.loopback), port: .any))
+        return try await waitFor("Start the loopback terminal host") {
+            guard !host.starting else { return nil }
+            guard let pairing = host.pairing(for: "127.0.0.1") else {
+                throw HarnessFailure(detail: host.error ?? "The host did not provide a pairing link.")
+            }
+            return try SessionPairing(link: pairing.link)
+        }
+    }
+
+    func listShell(using client: RemoteTerminalClient, step: String) async throws -> TerminalSessionInfo {
+        let sessions = try await runStep(step) { try await client.sessions() }
+        try #require(sessions.map(\.id) == [shell.id], Comment(rawValue: step))
+        return try #require(sessions.first)
+    }
+
+    func send(_ command: String, using client: RemoteTerminalClient, step: String) async throws {
+        try await runStep(step) { try await client.send(Data((command + "\r").utf8), to: shell.id) }
+    }
+
+    func snapshot(from client: RemoteTerminalClient, step: String, matching lineMatches: (String) -> Bool) async throws -> [String] {
+        try await waitFor(step) {
+            let snapshot = try await client.screen(for: shell.id)
+            try #require(snapshot.session.id == shell.id, Comment(rawValue: step))
+            let lines = snapshot.lines.map { $0.trimmingCharacters(in: .whitespaces) }
+            return lines.contains(where: lineMatches) ? lines : nil
+        }
+    }
+
+    func close() {
+        host.stop()
+        shell.close()
+        do { try FileManager.default.removeItem(at: directory) }
+        catch { Issue.record("Could not remove the disposable terminal directory: \(error.localizedDescription)") }
+    }
+}
+
+private struct HarnessFailure: LocalizedError {
+    let detail: String
+    var errorDescription: String? { detail }
+}
+
+@MainActor
+private func runStep<Value>(_ step: String, _ action: () async throws -> Value) async throws -> Value {
+    do { return try await action() }
+    catch { throw HarnessFailure(detail: "\(step): \(error.localizedDescription)") }
+}
+
+@MainActor
+private func waitFor<Value>(_ step: String, _ observed: () async throws -> Value?) async throws -> Value {
+    try await runStep(step) {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(5)
+        repeat {
+            if let value = try await observed() { return value }
+            try await Task.sleep(for: .milliseconds(30))
+        } while clock.now < deadline
+        throw HarnessFailure(detail: "Timed out waiting for the expected state.")
+    }
+}
