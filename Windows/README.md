@@ -40,6 +40,18 @@ The per-user application cache is in `%APPDATA%\Omux`; removing the checkout doe
 
 ## Verify on Windows 11 x64
 
+For a guided check from a normal PowerShell window in `Windows`, run:
+
+```powershell
+.\scripts\verify-desktop.ps1
+```
+
+It copies the checkout to a unique sibling path containing spaces and Unicode,
+builds and launches that copy, and waits for you to close the window with **X**.
+It then checks the launch log, exit code, and remaining Electron processes for
+that exact copy and saves `desktop-verification.json` beside it. A failed check
+stops without recording a pass. The copied checkout is retained for inspection.
+
 1. Use a fresh checkout with no `Windows/node_modules` or `Windows/dist`.
 2. Record `winver`, `node --version`, `npm --version`, and `git rev-parse HEAD`.
 3. Run the commands above as a standard user. Confirm one branded window opens, the logo loads,
