@@ -44,9 +44,6 @@ jobs:
       - name: Build Swift
         if: matrix.language == 'swift'
         run: swift build --build-system native
-      - name: Install the Android platform
-        if: matrix.language == 'java-kotlin'
-        run: sdkmanager "platforms;android-36"
       - name: Build Java and Kotlin
         if: matrix.language == 'java-kotlin'
         working-directory: Android
