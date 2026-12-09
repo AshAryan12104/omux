@@ -43,7 +43,7 @@ The per-user application cache is in `%APPDATA%\Omux`; removing the checkout doe
 For a guided check from a normal PowerShell window in `Windows`, run:
 
 ```powershell
-.\scripts\verify-desktop.ps1
+node .\scripts\verify-desktop.cjs
 ```
 
 It copies the checkout to a unique sibling path containing spaces and Unicode,
