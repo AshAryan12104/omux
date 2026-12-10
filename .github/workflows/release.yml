@@ -19,6 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Import Developer ID Application certificate
         shell: bash
@@ -51,9 +52,14 @@ jobs:
           security list-keychains -d user -s "$keychain"
           printf 'OMUX_CODESIGN_IDENTITY=%s\n' "$identity" >> "$GITHUB_ENV"
       - name: Build and verify the signed app
+        env:
+          OMUX_UPDATE_PUBLIC_KEY: ${{ vars.OMUX_UPDATE_PUBLIC_KEY }}
+          OMUX_UPDATE_REQUIRE_SIGNED_FEED: "1"
         run: |
+          : "${OMUX_UPDATE_PUBLIC_KEY:?Configure the Sparkle EdDSA public key variable}"
           # The original preview shipped with build number 1.
-          OMUX_VERSION="${GITHUB_REF_NAME#v}" OMUX_BUILD_NUMBER="$((GITHUB_RUN_NUMBER + 1))" ./scripts/build-app.sh release
+          OMUX_UPDATE_FEED_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest/download/appcast.xml" \
+            OMUX_VERSION="${GITHUB_REF_NAME#v}" OMUX_BUILD_NUMBER="$((GITHUB_RUN_NUMBER + 1))" ./scripts/build-app.sh release
           codesign --verify --deep --strict dist/omux.app
           test "$(lipo -archs dist/omux.app/Contents/MacOS/omux)" = arm64
       - name: Remove signing keychain
@@ -100,6 +106,22 @@ jobs:
           ditto -c -k --keepParent dist/omux.app omux-macos-arm64.zip
           cp .build/checkouts/SwiftTerm/LICENSE SwiftTerm-LICENSE.txt
           cp .build/checkouts/Sparkle/LICENSE Sparkle-LICENSE.txt
+      - name: Generate the signed macOS update feed
+        env:
+          OMUX_UPDATE_PRIVATE_KEY: ${{ secrets.OMUX_UPDATE_PRIVATE_KEY }}
+        run: |
+          previous_tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' HEAD^ 2>/dev/null || true)"
+          notes="$RUNNER_TEMP/omux-release-notes.txt"
+          {
+            printf 'Omux %s\n\n' "${GITHUB_REF_NAME#v}"
+            if [[ -n "$previous_tag" ]]; then
+              git log --no-merges -25 --format='• %s' "$previous_tag..HEAD"
+            else
+              git log --no-merges -1 --format='• %s' HEAD
+            fi
+          } > "$notes"
+          ./scripts/build-macos-appcast.sh omux-macos-arm64.zip \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$GITHUB_REF_NAME" "$notes"
       - name: Attest the final package
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
@@ -110,6 +132,7 @@ jobs:
           name: macos-package
           path: |
             omux-macos-arm64.zip
+            appcast.xml
             SwiftTerm-LICENSE.txt
             Sparkle-LICENSE.txt
             LICENSE
@@ -171,7 +194,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          sha256sum omux-macos-arm64.zip omux-android-debug.apk > SHA256SUMS.txt
-          gh release create "$TAG" omux-macos-arm64.zip omux-android-debug.apk SHA256SUMS.txt LICENSE SwiftTerm-LICENSE.txt Sparkle-LICENSE.txt \
+          sha256sum omux-macos-arm64.zip appcast.xml omux-android-debug.apk > SHA256SUMS.txt
+          gh release create "$TAG" omux-macos-arm64.zip appcast.xml omux-android-debug.apk SHA256SUMS.txt LICENSE SwiftTerm-LICENSE.txt Sparkle-LICENSE.txt \
             --verify-tag --draft --prerelease --title "Omux ${TAG#v} preview" --generate-notes \
             --notes "The macOS Apple Silicon ZIP contains a Developer ID-signed and notarized app. The Android APK uses a debug signature."

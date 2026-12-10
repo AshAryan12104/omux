@@ -3,17 +3,12 @@ import SwiftUI
 
 struct DesktopUtilities: View {
     let model: AppModel
-    let updates: DesktopUpdates
     @Environment(\.openSettings) private var openSettings
     @ViewState private var showsHelp = false
     @ViewState private var showsPlans = false
 
     var body: some View {
         HStack(spacing: 2) {
-            ToolButton(icon: updates.updateAvailable ? "arrow.down.circle.fill" : "arrow.down.circle",
-                       title: updates.updateAvailable ? "Install Update…" : "Check for Updates…",
-                       foreground: updates.updateAvailable ? Color.accentColor : Palette.muted,
-                       action: updates.check)
             ToolButton(icon: "cloud", title: "Cloud Plans") { showsPlans.toggle() }
                 .popover(isPresented: $showsPlans, arrowEdge: .bottom) {
                     cloudPlans
