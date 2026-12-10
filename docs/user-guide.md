@@ -100,6 +100,8 @@ The Omnix project is included in the app. If you use a custom Supabase project o
 
 ## Pair a phone
 
+On Android, open the [latest Omnix-App release](https://github.com/bibek200620/Omnix-App/releases/latest) and install the Android APK under **Assets**.
+
 1. On the Mac, open **Mobile Access** and choose **Enable Mobile Access**.
 2. Select the local network or Tailscale address the phone can reach. Choose **Current workspace only** for view-only access to that workspace, or choose access to all workspaces. Full control lets the phone run commands with your Mac account’s permissions.
 3. Choose **Create Invitation**. In Omnix on the phone, use **Omux → Add device** to scan the QR code or paste the invitation.
@@ -127,7 +129,7 @@ Shared ports expire after 30 minutes and must be shared again if the listening s
 
 ### Mobile builds
 
-- **Android**. Android 8.0 or later is required. See the [Android build instructions](../Android/README.md) for the APK path and installation commands.
+- **Android**. Omnix for Android requires Android 8.0 or later on an ARM64 device. See the [standalone Android build instructions](../Android/README.md) for local development.
 - **iPhone**. See the [iPhone build instructions](../Mobile/README.md) for Xcode and device signing.
 
 The Omnix Supabase project hosts the sign-in and private [device directory](../supabase/migrations/20261203000000_omux_account_devices.sql). The Mac and phone exchange terminal traffic directly over the encrypted connection.

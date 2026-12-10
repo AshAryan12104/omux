@@ -33,12 +33,15 @@ See the [macOS editor and Files panel](docs/user-guide.md#desktop-controls) in t
 | Platform | Download or build | Requirements |
 | --- | --- | --- |
 | macOS | [Download the preview ZIP](https://github.com/bibek200620/omux/releases) or build below | macOS 14+. The preview ZIP is Apple Silicon. |
-| Android | [Download the debug APK](https://github.com/bibek200620/omux/releases) or [build from source](Android/README.md) | Android 8.0+ |
+| Android | [Download Omnix for Android][omnix-mobile-latest] ![Latest Omnix Android version][omnix-mobile-version] | Android 8.0+ on ARM64 |
 | iPhone | [Build and run the Xcode project](Mobile/README.md) | iOS 17+, compatible Xcode, and device signing |
 
-The 0.1.0 and 0.1.1 Mac downloads use ad-hoc signing and were released without notarization. The APK uses a debug signature. [Release notes and checksums](https://github.com/bibek200620/omux/releases)
+The 0.1.0 and 0.1.1 Mac downloads use ad-hoc signing and were released without notarization. [Omux release notes and checksums](https://github.com/bibek200620/omux/releases)
 
-Update-enabled builds offer **Omux → Check for Updates** on Mac and **Account → Check for updates** on Android. See which packages receive updates and how to publish them. [In-app updates](docs/app-updates.md)
+Update-enabled Mac builds offer **Omux → Check for Updates**. The Omnix-App release page lists the current mobile downloads and their checksums. [In-app updates](docs/app-updates.md)
+
+[omnix-mobile-latest]: https://github.com/bibek200620/Omnix-App/releases/latest
+[omnix-mobile-version]: https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.github.com%2Frepos%2Fbibek200620%2FOmnix-App%2Freleases%2Flatest&query=%24.tag_name&label=Omnix%20Android
 
 <details>
 <summary>Build the Mac app from source</summary>
@@ -72,7 +75,7 @@ The build fetches SwiftTerm through Swift Package Manager. Use `./scripts/build-
 ### Connect a phone
 
 1. On the Mac, open **Mobile Access** and enable sharing.
-2. On the phone, scan the pairing QR code or paste its link. Enter the code shown on the phone in Mobile Access on the Mac.
+2. In Omnix on the phone, choose **Omux → Add device** and scan the pairing QR code or paste its link. Enter the code shown on the phone in Mobile Access on the Mac.
 3. Select a terminal to read its output and send input.
 
 <p align="center">
@@ -109,24 +112,23 @@ Account discovery lists available Macs. Pairing is confirmed on the Mac, and eac
 flowchart LR
     PR["Pull request or main update"] --> CI["Build and test"]
     CI --> Mac["Build and test macOS app"]
-    CI --> APK["Build Android APK"]
-    Mac --> Simulator["Build iPhone companion for Simulator"]
-    APK --> Simulator
-    Tag["Version tag v*"] --> Pack["Package Mac ZIP and Android APK"]
-    Pack --> Verify["Verify packages, attest provenance, and compute SHA-256"]
+    CI --> APK["Build standalone Android APK"]
+    Tag["Version tag v*"] --> Pack["Package notarized Mac ZIP"]
+    Pack --> Verify["Attest the Mac ZIP and compute SHA-256"]
+    Mobile["Latest Omnix-App release"] --> Draft
     Verify --> Draft["Draft GitHub prerelease"]
     Draft --> Review["Maintainer reviews and publishes"]
 ```
 
 | Workflow | Trigger | Output |
 | --- | --- | --- |
-| [Build and test](.github/workflows/build.yml) | Pull requests, pushes to `main`, or manual run | macOS app and Swift tests, Android debug APK, and iPhone simulator build |
+| [Build and test](.github/workflows/build.yml) | Pull requests, pushes to `main`, or manual run | macOS app and Swift tests, plus the standalone Android debug APK |
 | [Security regressions](.github/workflows/security-regressions.yml) | Pull requests, pushes to `main`, or manual run | Account-isolation SQL tests against disposable PostgreSQL |
 | [Dependency review](.github/workflows/dependency-review.yml) | Pull requests | Blocks new dependencies with moderate or higher known vulnerabilities |
 | [CodeQL](.github/workflows/codeql.yml) | Pushes to `main`, weekly, or manual run | Swift and Java/Kotlin code scanning |
-| [Package preview release](.github/workflows/release.yml) | A pushed `v*` tag | Notarized Apple Silicon ZIP and Android debug APK, with provenance attestations and checksums on a draft prerelease |
+| [Package preview release](.github/workflows/release.yml) | A pushed `v*` tag | Notarized Apple Silicon ZIP with provenance and checksum, plus a link to the latest Omnix-App Android download |
 
-Verify a downloaded package with `gh attestation verify <file> --repo bibek200620/omux`. The attestation records GitHub Actions build provenance. macOS notarization and Android release signing are separate checks.
+Verify the Omux Mac ZIP with `gh attestation verify <file> --repo bibek200620/omux`. Use the checksums published with the [Omnix-App release][omnix-mobile-latest] to verify its APK.
 
 ## Community
 

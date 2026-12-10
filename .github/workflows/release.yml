@@ -115,45 +115,9 @@ jobs:
             LICENSE
           if-no-files-found: error
 
-  android:
-    name: Android debug package
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
-        with:
-          distribution: temurin
-          java-version: "17"
-      - name: Build APK
-        working-directory: Android
-        run: >
-          ./gradlew :app:testDebugUnitTest :app:assembleDebug
-          "-PomuxVersionName=${GITHUB_REF_NAME#v}" "-PomuxVersionCode=$((GITHUB_RUN_NUMBER + 1))"
-      - name: Package and verify APK
-        run: |
-          cp Android/app/build/outputs/apk/debug/app-debug.apk omux-android-debug.apk
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify omux-android-debug.apk
-      - name: Attest the final package
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
-        with:
-          subject-path: omux-android-debug.apk
-          create-storage-record: false
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: android-package
-          path: omux-android-debug.apk
-          if-no-files-found: error
-
   draft:
     name: Create draft release
-    needs: [macos, android]
+    needs: macos
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -161,17 +125,43 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          pattern: "*-package"
+          name: macos-package
           path: release-assets
-          merge-multiple: true
-      - name: Checksums and release draft
+      - name: Verify mobile download and create release draft
         working-directory: release-assets
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          sha256sum omux-macos-arm64.zip omux-android-debug.apk > SHA256SUMS.txt
-          gh release create "$TAG" omux-macos-arm64.zip omux-android-debug.apk SHA256SUMS.txt LICENSE SwiftTerm-LICENSE.txt Sparkle-LICENSE.txt \
+          mobile_repo=bibek200620/Omnix-App
+          mobile_api="https://api.github.com/repos/$mobile_repo/releases/latest"
+          mobile_downloads="https://github.com/$mobile_repo/releases/latest"
+          mobile_release=$(curl --fail --silent --show-error --retry 2 --max-time 20 \
+            "$mobile_api")
+          mobile_tag=$(jq -er '
+            select(.draft == false and .prerelease == false)
+            | select(any(.assets[]?;
+                (.name == "omnix-android.apk" or .name == "omnix-android-debug.apk")
+                and .state == "uploaded" and .size > 0))
+            | .tag_name | strings | select(length > 0)
+          ' <<< "$mobile_release") || {
+            echo "The latest $mobile_repo release must have an uploaded Android APK." >&2
+            exit 1
+          }
+
+          cat > release-notes.md <<EOF
+          The macOS Apple Silicon ZIP contains a Developer ID-signed and notarized app.
+
+          ## Android
+
+          [Get the latest Omnix Android app]($mobile_downloads) and choose the Android APK under **Assets**. Open **Omux** inside the app to pair with your Mac.
+
+          [![Latest Omnix Android version](https://img.shields.io/badge/dynamic/json?url=$mobile_api&query=%24.tag_name&label=Omnix%20Android)]($mobile_downloads)
+
+          <!-- Omnix-App reported \`$mobile_tag\` as the latest release when this draft was created. -->
+          EOF
+          sha256sum omux-macos-arm64.zip > SHA256SUMS.txt
+          gh release create "$TAG" omux-macos-arm64.zip SHA256SUMS.txt LICENSE SwiftTerm-LICENSE.txt Sparkle-LICENSE.txt \
             --verify-tag --draft --prerelease --title "Omux ${TAG#v} preview" --generate-notes \
-            --notes "The macOS Apple Silicon ZIP contains a Developer ID-signed and notarized app. The Android APK uses a debug signature."
+            --notes-file release-notes.md

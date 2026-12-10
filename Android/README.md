@@ -1,6 +1,6 @@
 # Omux for Android
 
-The Android companion connects to a Mac running Omux. It lists available terminal sessions and lets you send commands or answer prompts.
+For the public phone app, [download the latest Omnix Android APK](https://github.com/bibek200620/Omnix-App/releases/latest) and choose **Omux** inside Omnix to connect to your Mac. This directory contains the standalone Omux Android companion for local development and CI.
 
 ## Build and install
 
