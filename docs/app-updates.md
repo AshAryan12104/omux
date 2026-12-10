@@ -2,7 +2,7 @@
 
 On macOS, the download icon with a blue dot appears in the top-right toolbar when Omux finds a compatible update. Click it to see the version and release notes, then choose **Install Update** to start the download. Omux shows progress and asks you to **Install and Relaunch** when the update is ready. If you choose **Remind Me Later**, or a download fails, use the toolbar button to reopen the updater. You can also use **Omux → Check for Updates…** at any time.
 
-If an older Mac build says its updates are unavailable, download the first update-enabled release and replace your existing Omux app in Applications once. Future updates can be installed inside Omux. On Android, use **Account → Check for updates** and approve installation when prompted.
+If an older Mac build says its updates are unavailable, download the first update-enabled release and replace your existing Omux app in Applications once. Future updates can be installed inside Omux.
 
 ## macOS
 
@@ -33,18 +33,17 @@ OMUX_VERSION=0.2.0 OMUX_BUILD_NUMBER=2 \
   ./scripts/build-app.sh release
 ```
 
-## Android
+For a custom feed, publish the signed appcast and the exact notarized ZIP it references at the configured HTTPS URLs.
 
-Build a release APK with `OMUX_ANDROID_KEYSTORE`, `OMUX_ANDROID_STORE_PASSWORD`, `OMUX_ANDROID_KEY_ALIAS`, and `OMUX_ANDROID_KEY_PASSWORD` supplied by the release signing environment. Use an absolute keystore path. Keep the matching key backed up and use it on each subsequent build.
+## Mobile downloads
 
-```sh
-cd Android
-./gradlew :app:assembleRelease -PomuxVersionName=0.2.0 -PomuxVersionCode=2
-```
+Omnix-App publishes the mobile app separately. Use its [latest published release](https://github.com/bibek200620/Omnix-App/releases/latest) for public mobile downloads. Choose the Android APK under **Assets**, then open **Omux** inside the app to pair with your Mac.
 
-Publish the signed APK as `omux-android.apk` on the latest regular Omux GitHub release tagged `v0.2.0`. Use the same version name as the tag, omitting the `v`, and increase the integer version code. Verify the APK with `apksigner` and test installation over the preceding build. The updater verifies the download using GitHub’s SHA-256 digest, matches the app ID and signing certificate, and rejects downgrades. Android also verifies the package during installation.
+When drafting an Omux release, the workflow looks up the current Omnix-App version and checks for an uploaded `omnix-android.apk` or `omnix-android-debug.apk`. The release notes show a version badge and link to the rolling latest-release page. Publish the APK on Omnix-App before preparing the Omux draft so the link leads to a downloadable app.
 
-An installed APK can only receive updates signed by its original key. Choose and keep a production release key for new installations. Earlier debug builds signed with a different key require a one-time reinstall, which can erase local app data. [Android app signing](https://developer.android.com/studio/publish/app-signing)
+Omux release assets and checksums cover the macOS package and appcast. The [standalone Android build](../Android/README.md) is available for local development and CI.
+
+If you installed a standalone Omux APK from an older release, install Omnix separately and pair it with your Mac. The apps have different Android package IDs.
 
 ## iPhone
 

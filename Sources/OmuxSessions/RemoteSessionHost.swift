@@ -152,9 +152,13 @@ public final class RemoteSessionHost {
     }
 
     public func pairing(for host: String) -> SessionPairing? {
+        pairing(for: host, at: ContinuousClock().now)
+    }
+
+    func pairing(for host: String, at time: ContinuousClock.Instant) -> SessionPairing? {
         guard let invitation, let invitationPort, let route = routes[invitation],
               route.address == host, !waitingForApproval,
-              let deadline = invitationDeadline, ContinuousClock().now < deadline else { return nil }
+              let deadline = invitationDeadline, time < deadline else { return nil }
         return try? SessionPairing(host: host, port: invitationPort, key: route.key, isInvitation: true)
     }
 

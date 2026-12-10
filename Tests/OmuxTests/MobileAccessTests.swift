@@ -61,15 +61,22 @@ import Testing
 
 @MainActor
 @Test func anUnusedInvitationExpires() async throws {
-    let host = RemoteSessionHost(hub: SessionHub(), invitationLifetime: .seconds(4))
+    let lifetime: Duration = .seconds(120)
+    let host = RemoteSessionHost(hub: SessionHub(), invitationLifetime: lifetime)
     defer { host.stop() }
     host.start()
     host.issueInvitation(access: .init())
-    for _ in 0..<60 where host.starting { try await Task.sleep(for: .milliseconds(20)) }
-    _ = try #require(host.pairing(for: "127.0.0.1"))
-    try await Task.sleep(for: .seconds(4))
+
+    let clock = ContinuousClock()
+    let readinessDeadline = clock.now.advanced(by: .seconds(15))
+    while host.starting && clock.now < readinessDeadline {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    let readyAt = clock.now
+    _ = try #require(host.pairing(for: "127.0.0.1", at: readyAt),
+                     Comment(rawValue: host.error ?? "The invitation listener did not become ready."))
+    #expect(host.pairing(for: "127.0.0.1", at: readyAt.advanced(by: lifetime)) == nil)
     #expect(host.enabled)
-    #expect(host.pairing(for: "127.0.0.1") == nil)
     #expect(host.devices.isEmpty)
 }
 
