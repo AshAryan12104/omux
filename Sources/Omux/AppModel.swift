@@ -197,8 +197,12 @@ final class AppModel {
         insertWorkspace(browserWorkspace, after: workspace.id)
     }
 
+    static func localPortURL(_ port: UInt16) -> URL? {
+        URL(string: "http://localhost:\(port)")
+    }
+
     func openLocalPort(_ port: UInt16, in workspace: Workspace) {
-        guard let url = URL(string: "http://localhost:\(port)") else { return }
+        guard let url = Self.localPortURL(port) else { return }
         openBrowserURL(url, in: workspace)
     }
 

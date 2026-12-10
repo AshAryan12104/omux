@@ -62,6 +62,11 @@ if [[ -n "${OMUX_UPDATE_FEED_URL:-}" || -n "${OMUX_UPDATE_PUBLIC_KEY:-}" ]]; the
     plutil -insert SUPublicEDKey -string "$OMUX_UPDATE_PUBLIC_KEY" "$plist"
     plutil -insert SUEnableAutomaticChecks -bool YES "$plist"
     plutil -insert SUAllowsAutomaticUpdates -bool NO "$plist"
+    if [[ "${OMUX_UPDATE_REQUIRE_SIGNED_FEED:-0}" == 1 ]]; then
+        plutil -insert SUVerifyUpdateBeforeExtraction -bool YES "$plist"
+        plutil -insert SURequireSignedFeed -bool YES "$plist"
+        plutil -insert SURequireFeedBundleIdentifier -bool YES "$plist"
+    fi
 fi
 signing_identity="${OMUX_CODESIGN_IDENTITY:--}"
 signing_args=(--force --sign "$signing_identity")

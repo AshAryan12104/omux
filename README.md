@@ -38,7 +38,7 @@ See the [macOS editor and Files panel](docs/user-guide.md#desktop-controls) in t
 
 The 0.1.0 and 0.1.1 Mac downloads use ad-hoc signing and were released without notarization. [Omux release notes and checksums](https://github.com/bibek200620/omux/releases)
 
-Update-enabled Mac builds offer **Omux → Check for Updates**. The Omnix-App release page lists the current mobile downloads and their checksums. [In-app updates](docs/app-updates.md)
+On Mac, a blue dot in the toolbar lets you download an update and relaunch from inside Omux. You can also use **Omux → Check for Updates…**. The Omnix-App release page lists the current mobile downloads and their checksums. [In-app updates](docs/app-updates.md)
 
 [omnix-mobile-latest]: https://github.com/bibek200620/Omnix-App/releases/latest
 [omnix-mobile-version]: https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.github.com%2Frepos%2Fbibek200620%2FOmnix-App%2Freleases%2Flatest&query=%24.tag_name&label=Omnix%20Android
@@ -113,8 +113,8 @@ flowchart LR
     PR["Pull request or main update"] --> CI["Build and test"]
     CI --> Mac["Build and test macOS app"]
     CI --> APK["Build standalone Android APK"]
-    Tag["Version tag v*"] --> Pack["Package notarized Mac ZIP"]
-    Pack --> Verify["Attest the Mac ZIP and compute SHA-256"]
+    Tag["Version tag v*"] --> Pack["Package notarized Mac ZIP and signed appcast"]
+    Pack --> Verify["Attest the Mac ZIP and check both files with SHA-256"]
     Mobile["Latest Omnix-App release"] --> Draft
     Verify --> Draft["Draft GitHub prerelease"]
     Draft --> Review["Maintainer reviews and publishes"]
@@ -126,7 +126,7 @@ flowchart LR
 | [Security regressions](.github/workflows/security-regressions.yml) | Pull requests, pushes to `main`, or manual run | Account-isolation SQL tests against disposable PostgreSQL |
 | [Dependency review](.github/workflows/dependency-review.yml) | Pull requests | Blocks new dependencies with moderate or higher known vulnerabilities |
 | [CodeQL](.github/workflows/codeql.yml) | Pushes to `main`, weekly, or manual run | Swift and Java/Kotlin code scanning |
-| [Package preview release](.github/workflows/release.yml) | A pushed `v*` tag | Notarized Apple Silicon ZIP with provenance and checksum, plus a link to the latest Omnix-App Android download |
+| [Package preview release](.github/workflows/release.yml) | A pushed `v*` tag | Notarized Apple Silicon ZIP, signed macOS appcast, checksums, and a link to the latest Omnix-App Android download |
 
 Verify the Omux Mac ZIP with `gh attestation verify <file> --repo bibek200620/omux`. Use the checksums published with the [Omnix-App release][omnix-mobile-latest] to verify its APK.
 

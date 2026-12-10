@@ -163,6 +163,18 @@ struct WorkspaceView: View {
                         }
                     }
                     ToolButton(icon: "iphone", title: "Mobile Access") { model.showsMobileAccess = true }
+                    if updates.updateAvailable {
+                        ToolButton(icon: "arrow.down.circle", title: "Update available", action: updates.check)
+                            .overlay(alignment: .topTrailing) {
+                                Circle()
+                                    .fill(Color(nsColor: .systemBlue))
+                                    .frame(width: 7, height: 7)
+                                    .padding(3)
+                                    .allowsHitTesting(false)
+                                    .accessibilityHidden(true)
+                            }
+                            .disabled(!updates.canCheck)
+                    }
                     DesktopAccountMenu(model: model)
                     ToolButton(icon: "sidebar.right", title: WorkspaceShortcuts(storedShortcuts)
                         .title(model.filesVisible ? "Hide Files" : "Show Files", for: .toggleFiles)) {
@@ -594,7 +606,7 @@ struct WorkspaceView: View {
             return nil
         }
         return HStack(spacing: 9) {
-            DesktopUtilities(model: model, updates: updates)
+            DesktopUtilities(model: model)
             Rectangle().fill(Palette.line).frame(width: 1, height: 12)
             Image(systemName: surface.icon)
             switch surface.content {
@@ -630,6 +642,12 @@ struct WorkspaceView: View {
                     }
                     ForEach(workspace.listeningPorts, id: \.self) { port in
                         Button("Open localhost:\(String(port))") { model.openLocalPort(port, in: workspace) }
+                        Button("Copy URL for port \(String(port))") {
+                            guard let url = AppModel.localPortURL(port) else { return }
+                            let pasteboard = NSPasteboard.general
+                            pasteboard.clearContents()
+                            pasteboard.setString(url.absoluteString, forType: .string)
+                        }
                         if !model.mobileAccess.previewPorts.contains(port) {
                             Button("Share port \(String(port)) with paired phones") {
                                 Task {
