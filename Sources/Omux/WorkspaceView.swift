@@ -630,6 +630,12 @@ struct WorkspaceView: View {
                     }
                     ForEach(workspace.listeningPorts, id: \.self) { port in
                         Button("Open localhost:\(String(port))") { model.openLocalPort(port, in: workspace) }
+                        Button("Copy URL for port \(String(port))") {
+                            guard let url = AppModel.localPortURL(port) else { return }
+                            let pasteboard = NSPasteboard.general
+                            pasteboard.clearContents()
+                            pasteboard.setString(url.absoluteString, forType: .string)
+                        }
                         if !model.mobileAccess.previewPorts.contains(port) {
                             Button("Share port \(String(port)) with paired phones") {
                                 Task {
