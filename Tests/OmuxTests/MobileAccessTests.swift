@@ -282,6 +282,26 @@ private func screenContains(_ text: String, client: RemoteTerminalClient, sessio
         try await client.request(.input, sessionID: session.id, bytes: Data([13]), attentionID: token)
     }
 
+    let approval = try #require(permission.attentionID)
+    let device = try #require(host.devices.first)
+    host.setCodexApprovals(true, for: device.id)
+    #expect(try await client.sessions().first?.canApproveCodexPermission == true)
+    #expect(try await client.screen(for: session.id).session.canApproveCodexPermission == true)
+    await #expect(throws: RemoteSessionError.self) {
+        try await client.request(.input, sessionID: session.id, bytes: Data([13]), attentionID: token)
+    }
+    await #expect(throws: RemoteSessionError.self) {
+        try await client.request(.input, sessionID: session.id, bytes: Data("yes\r".utf8), attentionID: approval)
+    }
+    await #expect(throws: RemoteSessionError.self) { try await client.send(Data([13]), to: session.id) }
+    _ = try await client.request(.input, sessionID: session.id, bytes: Data("\u{1b}[B".utf8), attentionID: approval)
+    _ = try await client.request(.input, sessionID: session.id, bytes: Data([13]), attentionID: approval)
+    host.setCodexApprovals(false, for: device.id)
+    await #expect(throws: RemoteSessionError.self) { try await client.screen(for: session.id) }
+    host.setCodexApprovals(true, for: device.id)
+    session.view.feed(text: "\u{1b}]7501;state=blocked:app=codex:kind=auth\u{1b}\\")
+    await #expect(throws: RemoteSessionError.self) { try await client.screen(for: session.id) }
+
     session.view.feed(text: "\u{1b}]7501;state=clear\u{1b}\\")
     #expect(hub.sessions.first?.activity == nil)
     #expect(hub.sessions.first?.codexAction == nil)
@@ -297,6 +317,34 @@ private func screenContains(_ text: String, client: RemoteTerminalClient, sessio
     session.view.feed(text: "\u{1b}]2;project\u{7}")
     #expect(hub.sessions.first?.activity == .working)
     #expect(hub.sessions.first?.attentionID == nil)
+}
+
+@MainActor
+@Test func lockingDisconnectsPhonesWithoutRevokingTheirPairing() async throws {
+    let host = RemoteSessionHost(hub: SessionHub())
+    let client = RemoteTerminalClient()
+    defer { client.disconnect(); host.stop() }
+    host.start()
+    host.issueInvitation(access: .init(readOnly: false))
+    for _ in 0..<60 where host.starting { try await Task.sleep(for: .milliseconds(30)) }
+    let invitation = try #require(host.pairing(for: "127.0.0.1"))
+    let credential = try await pair(client, to: invitation, on: host)
+    let device = try #require(host.devices.first)
+    host.setCodexApprovals(true, for: device.id)
+
+    host.setSuspended(true)
+    #expect(host.clientCount == 0)
+    #expect(host.devices.first?.id == device.id)
+    await #expect(throws: RemoteSessionError.self) { try await client.connect(to: credential) }
+
+    host.setSuspended(false)
+    try await client.connect(to: credential)
+    #expect(host.clientCount == 1)
+    #expect(host.approvalDevices.contains(device.id))
+
+    host.stop()
+    #expect(host.devices.isEmpty)
+    #expect(host.approvalDevices.isEmpty)
 }
 
 @MainActor
