@@ -333,7 +333,10 @@ final class TerminalSession: Identifiable, @preconcurrency LocalProcessTerminalV
         hub.register(info, screen: { [weak self] in self?.screen() ?? [] }, appearance: { [weak self] in
             guard let self else { return nil }
             return TerminalScreenColors.capture(self.view, profile: self.terminalProfile)
-        }, scrollback: { [weak self] in self?.remoteScrollback() ?? [] }, attach: self.connection?.sshEndpoint == nil ? { [weak self] file in
+        }, scrollback: { [weak self] in self?.remoteScrollback() ?? [] }, approvalScreen: { [weak self] in
+            guard let self, !view.canScroll || view.scrollPosition >= 1 else { return nil }
+            return screen()
+        }, attach: self.connection?.sshEndpoint == nil ? { [weak self] file in
             self?.view.insertAttachmentPaths([file]) == true
         } : nil, write: { [weak self] bytes in
             self?.send(bytes)
