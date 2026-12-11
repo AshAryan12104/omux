@@ -72,6 +72,25 @@ struct BrowserAccountView: View {
         }
     }
 
+    private func browserSignInControls(_ project: SupabaseProject) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(usesOmnixAccount
+                 ? "Use the same Omnix account on your Mac and phone to connect automatically."
+                 : (project.url.host ?? ""))
+                .font(.caption).foregroundStyle(.secondary)
+            Button(usesOmnixAccount ? "Sign In with Omnix" : "Sign In with Google") {
+                Task { await account.startSignIn() }
+            }
+            .buttonStyle(.bordered)
+            Text("Continue with Google in your browser.")
+                .font(.caption).foregroundStyle(.secondary)
+            if account.canRetrySession {
+                Button("Check Saved Session Again") { Task { await account.restore() } }
+            }
+            DisclosureGroup("Supabase Project Settings") { projectFields.padding(.top, 8) }
+        }
+    }
+
     private var signInControls: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let project = account.project {
@@ -88,25 +107,6 @@ struct BrowserAccountView: View {
             }
             Divider()
             Button("Sign In Locally with Chrome") { Task { await account.startLocalSignIn() } }
-        }
-    }
-
-    private func browserSignInControls(_ project: SupabaseProject) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(usesOmnixAccount
-                 ? "Use the same Omnix account on your Mac and phone to connect automatically."
-                 : (project.url.host ?? ""))
-                .font(.caption).foregroundStyle(.secondary)
-            Button(usesOmnixAccount ? "Sign In with Omnix" : "Sign In with Google") {
-                Task { await account.startSignIn() }
-            }
-            .buttonStyle(.bordered)
-            Text("Continue with Google in Chrome.")
-                .font(.caption).foregroundStyle(.secondary)
-            if account.canRetrySession {
-                Button("Check Saved Session Again") { Task { await account.restore() } }
-            }
-            DisclosureGroup("Supabase Project Settings") { projectFields.padding(.top, 8) }
         }
     }
 
