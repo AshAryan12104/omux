@@ -504,11 +504,6 @@ private func waitForScreen(_ hub: SessionHub, _ id: UUID, containing marker: Str
     defer { first.detach() }
     let host = try #require(first.persistence)
     defer { host.stop() }
-    if case .terminal(let directory) = SavedTab(Surface(content: .terminal(first)), retainShells: false) {
-        #expect(directory == folder)
-    } else {
-        Issue.record("A workspace template should start a fresh shell.")
-    }
 
     for _ in 0..<150 {
         if host.shellPID != nil, firstHub.snapshot(for: first.id)?.lines.contains(where: { !$0.isEmpty }) == true {
@@ -517,6 +512,12 @@ private func waitForScreen(_ hub: SessionHub, _ id: UUID, containing marker: Str
         try await Task.sleep(for: .milliseconds(30))
     }
     let pid = try #require(host.shellPID)
+    if case .terminal(let directory) = SavedTab(Surface(content: .terminal(first)), retainShells: false) {
+        #expect(directory.resolvingSymlinksInPath() == folder.resolvingSymlinksInPath())
+    } else {
+        Issue.record("A workspace template should start a fresh shell.")
+    }
+
     // The prompt was initially drawn at the view's default width. Resize it
     // before drawing absolute cursor positions on the same persistent PTY.
     first.view.setFrameSize(NSSize(width: 1340, height: 600))
