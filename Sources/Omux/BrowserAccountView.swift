@@ -72,25 +72,6 @@ struct BrowserAccountView: View {
         }
     }
 
-    private var signInControls: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let project = account.project {
-                if account.needsKeychainAccess {
-                    Label("Saved sign-in", systemImage: "lock")
-                    Button("Unlock Saved Sign-In") { Task { await account.restore(allowInteraction: true) } }
-                        .buttonStyle(.borderedProminent)
-                    DisclosureGroup("Other Sign-In Options") { browserSignInControls(project).padding(.top, 8) }
-                } else {
-                    browserSignInControls(project)
-                }
-            } else {
-                DisclosureGroup("Configure Google Sign-In") { projectFields.padding(.top, 8) }
-            }
-            Divider()
-            Button("Sign In Locally in Browser") { Task { await account.startLocalSignIn() } }
-        }
-    }
-
     private func browserSignInControls(_ project: SupabaseProject) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(usesOmnixAccount
@@ -107,6 +88,25 @@ struct BrowserAccountView: View {
                 Button("Check Saved Session Again") { Task { await account.restore() } }
             }
             DisclosureGroup("Supabase Project Settings") { projectFields.padding(.top, 8) }
+        }
+    }
+
+    private var signInControls: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let project = account.project {
+                if account.needsKeychainAccess {
+                    Label("Saved sign-in", systemImage: "lock")
+                    Button("Unlock Saved Sign-In") { Task { await account.restore(allowInteraction: true) } }
+                        .buttonStyle(.borderedProminent)
+                    DisclosureGroup("Other Sign-In Options") { browserSignInControls(project).padding(.top, 8) }
+                } else {
+                    browserSignInControls(project)
+                }
+            } else {
+                DisclosureGroup("Configure Google Sign-In") { projectFields.padding(.top, 8) }
+            }
+            Divider()
+            Button("Sign In Locally in Browser") { Task { await account.startLocalSignIn() } }
         }
     }
 
