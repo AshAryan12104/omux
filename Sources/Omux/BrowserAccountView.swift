@@ -31,16 +31,16 @@ struct BrowserAccountView: View {
                 Text(usesOmnixAccount ? "Omnix account" : (account.project?.url.host ?? ""))
                     .font(.caption).foregroundStyle(.secondary)
                 if account.needsAuthorization {
-                    Button("Verify Account in Chrome") { Task { await account.startSignIn() } }
+                    Button("Verify Account in Browser") { Task { await account.startSignIn() } }
                 } else if account.needsSessionSave {
                     Button("Save Sign-In Again", action: account.saveCurrentSession)
                 }
                 Button("Sign Out") { Task { await account.signOut() } }
-            case .waitingForChrome:
-                status("Finish signing in with Google in Chrome.")
+            case .waitingForBrowser:
+                status("Finish signing in with Google in your browser.")
                 Button("Cancel Sign-In", action: account.cancelSignIn)
-            case .waitingForLocalChrome:
-                status("Approve your local session in Chrome.")
+            case .waitingForLocalBrowser:
+                status("Approve your local session in your browser.")
                 Button("Cancel Sign-In", action: account.cancelSignIn)
             case .checking:
                 status("Checking saved session…")
@@ -106,7 +106,7 @@ struct BrowserAccountView: View {
                 DisclosureGroup("Configure Google Sign-In") { projectFields.padding(.top, 8) }
             }
             Divider()
-            Button("Sign In Locally with Chrome") { Task { await account.startLocalSignIn() } }
+            Button("Sign In Locally in Browser") { Task { await account.startLocalSignIn() } }
         }
     }
 

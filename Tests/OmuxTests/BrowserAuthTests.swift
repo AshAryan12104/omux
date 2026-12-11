@@ -21,7 +21,7 @@ import Testing
         let link = try #require(html.split(separator: "\"").first { $0.contains("://local-session/approve/") })
         approvalURL = URL(string: String(link))
     }
-    #expect(account.phase == .waitingForLocalChrome)
+    #expect(account.phase == .waitingForLocalBrowser)
     let beforeApproval = BrowserAccount(defaults: defaults, sessionAccess: access)
     await beforeApproval.restore()
     #expect(beforeApproval.phase == .signedOut)

@@ -69,7 +69,7 @@ public enum RemoteSessionError: LocalizedError {
 
 struct RemoteRequest: Codable {
     enum Operation: String, Codable {
-        case list, screen, input, reply, receipt, redeem, authenticate
+        case list, screen, input, reply, receipt, redeem, authenticate, commandPermission
         case attachmentStart, attachmentChunk, attachmentFinish, attachmentCancel
         case previewList, previewOpen
     }
@@ -82,6 +82,10 @@ struct RemoteRequest: Codable {
     var includeAppearance: Bool? = nil
     var includeScrollback: Bool? = nil
     var attachmentName: String? = nil
+    var uploadFolder: String? = nil
+    var uploadConflict: String? = nil
+    var approvalToken: Data? = nil
+    var approveCommand: Bool? = nil
     var previewPort: UInt16? = nil
 }
 
@@ -95,6 +99,8 @@ struct RemoteReply: Codable {
     var pairingPort: UInt16?
     var pairingKey: Data?
     var viewOnly: Bool?
+    var uploadedName: String?
+    var uploadNameConflict: Bool?
 }
 
 enum RemoteTLS {
