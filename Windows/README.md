@@ -47,7 +47,12 @@ node .\scripts\verify-desktop.cjs
 ```
 
 It copies the checkout to a unique sibling path containing spaces and Unicode,
-builds and launches that copy, and waits for you to close the window with **X**.
+excluding `node_modules` and `dist` directories at every level. It runs `npm ci`
+inside the copied `Windows` directory before checking, building, and launching.
+You can start this helper directly from a fresh checkout without first installing
+dependencies in the original. npm must be on PATH, and the copy needs access to
+the npm registry and Electron downloads. Installation failure stops verification
+before the build or launch. When the window is ready, close it with **X**.
 It then checks the renderer readiness result, exit code, and remaining Electron processes for
 that exact copy and saves `desktop-verification.json` beside it. The app verifies
 the actual page URL, heading, ready text, decoded logo, stylesheet, preload metadata,

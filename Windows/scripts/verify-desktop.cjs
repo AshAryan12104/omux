@@ -21,6 +21,33 @@ function verifyResult(exitCode, log, remaining) {
   if (remaining.length) throw new Error(`Electron processes remain for this checkout: ${remaining.join(', ')}`);
 }
 
+function prepareCheckout(repoRoot, destination, run = spawnSync) {
+  fs.cpSync(repoRoot, destination, {
+    recursive: true, dereference: false,
+    filter: source => !path.relative(repoRoot, source).split(path.sep)
+      .some(part => part === 'node_modules' || part === 'dist')
+  });
+  const cwd = path.join(destination, 'Windows');
+  for (const name of ['node_modules', 'dist']) {
+    if (fs.existsSync(path.join(cwd, name))) throw new Error(`Copied checkout unexpectedly contains ${name}.`);
+  }
+  console.log('[Omux verification] Installing locked dependencies in the clean copy (npm ci).');
+  // npm.cmd needs cmd.exe on Windows. The command is fixed; the checkout path
+  // is passed only through cwd, never interpolated into shell command text.
+  const npm = process.platform === 'win32'
+    ? [path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/cmd.exe'), ['/d', '/s', '/c', 'npm.cmd ci']]
+    : ['npm', ['ci']];
+  const installed = run(npm[0], npm[1], { cwd, stdio: 'inherit', windowsHide: true });
+  if (installed.error || installed.status !== 0) {
+    throw new Error(`npm ci failed: ${installed.error?.message || installed.status}. Check npm/registry access; the build was not started.`);
+  }
+  for (const script of ['check.cjs', 'build.cjs']) {
+    const result = run(process.execPath, [path.join(cwd, 'scripts', script)], { cwd, stdio: 'inherit', windowsHide: true });
+    if (result.error || result.status !== 0) throw new Error(`${script} failed: ${result.error?.message || result.status}`);
+  }
+  return cwd;
+}
+
 async function main() {
   if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('Run this verification on Windows x64.');
   // Read-only Windows queries. No execution-policy changes or script files are used.
@@ -35,12 +62,7 @@ async function main() {
   const repoRoot = path.resolve(__dirname, '../..');
   const destination = fs.mkdtempSync(path.join(path.dirname(repoRoot), 'Omux Windows é verification '));
   console.log(`Copying the checkout to: ${destination}`);
-  fs.cpSync(repoRoot, destination, { recursive: true, dereference: false });
-  const cwd = path.join(destination, 'Windows');
-  for (const script of ['check.cjs', 'build.cjs']) {
-    const result = spawnSync(process.execPath, [path.join(cwd, 'scripts', script)], { cwd, stdio: 'inherit', windowsHide: true });
-    if (result.error || result.status !== 0) throw new Error(`${script} failed: ${result.error?.message || result.status}`);
-  }
+  const cwd = prepareCheckout(repoRoot, destination);
   console.log('When Omux displays Desktop preview ready., close the window with X.');
   const logPath = path.join(destination, 'desktop-launch.log');
   const fd = fs.openSync(logPath, 'w');
@@ -81,6 +103,7 @@ async function main() {
   const report = {
     checkedAt: new Date().toISOString(), ...host, standardUser: true, checkoutPath: destination,
     node: process.version, electron: require('../package.json').devDependencies.electron,
+    excludedCopyDirectories: ['node_modules', 'dist'], freshDependencyInstall: true,
     rendererContentsVerified: true, pageLoadedAndWindowShown: true,
     isolatedAppData: true, sourceHashes,
     cleanExitCode: exitCode, remainingElectronProcesses: remaining.length, result: 'PASS'
@@ -91,4 +114,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch(error => { console.error(`[Omux verification] Failed: ${error.message}`); process.exitCode = 1; });
-module.exports = { verifyResult };
+module.exports = { verifyResult, prepareCheckout };
