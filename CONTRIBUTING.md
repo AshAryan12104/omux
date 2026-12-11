@@ -50,6 +50,12 @@ The test pairs a local client, lists the shell, and verifies command output thro
 
 For a bug report, include the build or commit, operating system, simple reproduction steps, and expected and actual behavior. For a feature request, describe the workflow you want to complete.
 
+## What to work on next
+
+If you’d like to keep contributing, browse [good first issues](https://github.com/bibek200620/omux/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22) for a small task or [unassigned help-wanted issues](https://github.com/bibek200620/omux/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22help%20wanted%22%20no%3Aassignee%20-label%3A%22type%3A%20tracking%22) for a follow-up. Filter by a platform you can test, such as macOS, Windows, Android, or iOS. Check the issue’s setup and acceptance criteria, and read any linked prerequisites before volunteering. The [build and test guide](#build-and-test) points to the platform setup instructions.
+
+To volunteer, leave a comment on the specific sub-issue and say what you can verify. For example, “I can take the tab focus sub-issue. I can test opening and closing tabs in a split workspace with VoiceOver on macOS.” If you need help choosing an issue or getting set up, ask in [Q&A](https://github.com/bibek200620/omux/discussions/14).
+
 ## Maintain the contributor table
 
 The [Thank contributors workflow](.github/workflows/contributor-thanks.yml) counts each pull request merged into `main` once for its author. The maintainer account and bot accounts are excluded. It publishes the updated [CONTRIBUTORS.md](https://github.com/bibek200620/omux/blob/contributor-credits/CONTRIBUTORS.md) directly to the `contributor-credits` branch, which holds the generated file.
