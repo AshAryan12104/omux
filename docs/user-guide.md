@@ -118,10 +118,10 @@ Update both apps and pair again when moving from the previous pairing protocol.
 Set up and authorize Tailscale on both devices. Select the Mac’s Tailscale address before creating the invitation. Keep the Mac awake and unlocked, with Omux running and Mobile Access enabled. [Connect to devices with Tailscale](https://tailscale.com/docs/how-to/connect-to-devices)
 
 - **Mac:** In **Mobile Access**, enable **Connect Tailscale while Omux is open**. Omux uses the installed Tailscale app and disconnects on quit if it started the connection.
-- **Android:** In **Omux → Account → Remote access**, enable **Connect Tailscale while the app is open**. This requires a configured Tailscale app that supports its automation actions. It disconnects a connection requested by Omnix when the app leaves the foreground. Android shows its VPN indicator while the VPN is active.
-- **iPhone:** In Apple's Shortcuts app, create two **App** automations for Omnix. Run Tailscale **Connect** on **Is Opened** and **Disconnect** on **Is Closed**. Choose **Run Immediately** for each. [Tailscale Shortcuts actions](https://tailscale.com/docs/features/mac-ios-shortcuts/#tailnet-management)
+- **Android:** In **Omux → Account → Remote access**, enable **Connect Tailscale automatically**. This requires a configured Tailscale app that supports its automation actions. Tailscale stays connected after Omnix leaves the foreground. You can disconnect it from Tailscale.
+- **iPhone:** In Apple's Shortcuts app, create an **App** automation for Omnix. Run Tailscale **Connect** on **Is Opened** and choose **Run Immediately**. If you previously set up a **Disconnect** automation on **Is Closed**, disable it to keep the VPN available to your other apps. [Tailscale Shortcuts actions](https://tailscale.com/docs/features/mac-ios-shortcuts/#tailnet-management)
 
-Use this setup on devices where Tailscale is primarily for Omux. Disconnecting Tailscale can interrupt other apps using the same VPN. Always-on VPN and VPN On Demand have their own operating-system settings.
+Disconnecting Tailscale can interrupt other apps using the same VPN. Always-on VPN and VPN On Demand have their own operating-system settings.
 
 ### Phone previews
 

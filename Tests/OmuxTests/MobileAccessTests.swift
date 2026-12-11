@@ -1,7 +1,69 @@
 import Foundation
+import Network
 @testable import OmuxSessions
 import Testing
 @testable import Omux
+
+@MainActor
+@Test func idleRemotePeerStaysConnectedAndStillTimesOutAnIncompleteFrame() async throws {
+    @MainActor
+    final class PeerState {
+        var port: NWEndpoint.Port?
+        var peer: RemotePeer?
+        var received: Data?
+        var closedWith: (any Error)?
+    }
+
+    let parameters = NWParameters.tcp
+    parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+    let listener = try NWListener(using: parameters)
+    let frameReadTimeout: Duration = .milliseconds(300)
+    let server = PeerState()
+    listener.stateUpdateHandler = { [weak listener] state in
+        MainActor.assumeIsolated {
+            if case .ready = state { server.port = listener?.port }
+        }
+    }
+    listener.newConnectionHandler = { [server] connection in
+        MainActor.assumeIsolated { [server] in
+            let peer = RemotePeer(connection, requiresTLS: false, frameReadTimeout: frameReadTimeout)
+            peer.enforcesReadDeadlines = true
+            peer.onFrame = { [weak server] in server?.received = $0 }
+            peer.onClose = { [weak server] in server?.closedWith = $0 }
+            server.peer = peer
+            peer.start()
+        }
+    }
+    listener.start(queue: .main)
+    defer {
+        listener.cancel()
+        server.peer?.close()
+    }
+    for _ in 0..<100 where server.port == nil { try await Task.sleep(for: .milliseconds(20)) }
+    let port = try #require(server.port)
+    let connection = NWConnection(host: "127.0.0.1", port: port, using: .tcp)
+    connection.start(queue: .main)
+    defer { connection.cancel() }
+    connection.send(content: Data("first\n".utf8), completion: .contentProcessed { _ in })
+    for _ in 0..<100 where server.received == nil { try await Task.sleep(for: .milliseconds(20)) }
+    try #require(server.received == Data("first".utf8))
+
+    try await Task.sleep(for: frameReadTimeout * 2)
+    #expect(server.closedWith == nil)
+    let second = Data("second".utf8)
+    connection.send(content: second + Data([10]), completion: .contentProcessed { _ in })
+    for _ in 0..<100 where server.received != second { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(server.received == second)
+
+    try await Task.sleep(for: frameReadTimeout * 2)
+    #expect(server.closedWith == nil)
+    connection.send(content: Data("partial".utf8), completion: .contentProcessed { _ in })
+    for _ in 0..<100 where server.closedWith == nil { try await Task.sleep(for: .milliseconds(20)) }
+    guard case .timeout? = server.closedWith as? RemoteSessionError else {
+        Issue.record("Expected the incomplete frame to time out")
+        return
+    }
+}
 
 @MainActor
 @Test func invitationsProduceScopedIndependentlyRevocablePhoneCredentials() async throws {
