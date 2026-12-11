@@ -4,6 +4,10 @@ Read the [code of conduct](CODE_OF_CONDUCT.md) before participating. Use [GitHub
 
 ## Build and test
 
+For the Windows desktop scaffold, follow [Windows/README.md](Windows/README.md).
+From `Windows`, run `npm ci`, `npm run check`, `npm test`, and `npm run build`, then
+verify `npm start` on Windows 11 x64. The Windows checks do not replace the macOS checks below.
+
 Use macOS 14 or later and Xcode 26 or later for the desktop build and test suite. Run these commands from the repository root.
 
 ```sh
