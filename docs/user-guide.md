@@ -107,7 +107,9 @@ On Android, open the [latest Omnix-App release](https://github.com/bibek200620/O
 3. Choose **Create Invitation**. In Omnix on the phone, use **Omux → Add device** to scan the QR code or paste the invitation.
 4. Enter the six-digit code shown on the phone in **Mobile Access** on the Mac. Invitations expire after two minutes.
 
-A signed-in account can show available Macs, and pairing still requires the code. Each paired phone has a separate credential. Use **Revoke** beside a phone or **Turn Off Mobile Access** to disconnect it. Locking or signing out of the Mac also stops sharing. Approval and sign-in prompts recognized by Omux require your attention on the Mac.
+A signed-in account can show available Macs, and pairing still requires the code. Each paired phone has a separate credential. Use **Revoke** beside a phone or **Turn Off Mobile Access** to disconnect it. Locking the Mac pauses remote access and disconnects phones. Unlocking lets saved phones reconnect without a new invitation. Signing out or turning off Mobile Access revokes pairings.
+
+To handle a Codex terminal permission prompt from your phone, open **Mobile Access** on the Mac. Under **Paired Phones**, enable **Allow Codex approvals** for a trusted phone with full control. In Omnix App, open the terminal, read the prompt, and use **Up**, **Down**, and **Return** to choose an option, or **Esc** to dismiss it. Sign-in prompts, other agents’ permission prompts, and permission dialogs outside the Omux terminal still require the Mac.
 
 Update both apps and pair again when moving from the previous pairing protocol.
 
