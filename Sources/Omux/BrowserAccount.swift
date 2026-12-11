@@ -44,6 +44,7 @@ final class BrowserAccount {
     @ObservationIgnored private let sessionAccess: SessionAccess
     private static let projectKey = "SupabaseProject.v1"
     private static let localApprovalKey = "LocalAccountApproved.v1"
+    private static let connectionMessage = "Omnix is temporarily unavailable. Your sign-in is saved and Omux will retry."
 
     init(defaults: UserDefaults = .standard, sessionAccess: SessionAccess = .init()) {
         self.defaults = defaults
@@ -76,8 +77,6 @@ final class BrowserAccount {
             return
         }
         guard let project else { return }
-        // Once a quiet lookup finds a protected session, wait for the user to unlock it.
-        guard allowInteraction || !needsKeychainAccess else { return }
         phase = .checking
         message = nil
         canRetrySession = false
@@ -91,14 +90,8 @@ final class BrowserAccount {
             session = stored
             identity = stored.identity
             phase = .signedIn
+            await maintainSession(allowInteraction: allowInteraction)
             Task { await refreshAvatar() }
-            do {
-                _ = try await validSession()
-            } catch {
-                if phase == .signedIn, !needsAuthorization {
-                    message = "Account access is temporarily unavailable. Your sign-in is saved."
-                }
-            }
         } catch AccountKeychain.AccessError.authorizationRequired {
             needsKeychainAccess = true
             message = "Unlock your saved sign-in to reconnect your Omnix devices."
@@ -110,36 +103,70 @@ final class BrowserAccount {
         }
     }
 
-    func validSession() async throws -> SupabaseAccountSession {
-        guard phase == .signedIn, let project, let session else { throw BrowserAuthError.http(401) }
-        guard session.expiresAt.timeIntervalSinceNow <= 60 else { return session }
+    func maintainSession(allowInteraction: Bool = false) async {
+        guard phase == .signedIn else { return }
+        do {
+            _ = try await validSession(allowInteraction: allowInteraction)
+        } catch is CancellationError {
+            return
+        } catch {
+            if phase == .signedIn, !needsAuthorization, !needsSessionSave, message == nil {
+                message = Self.connectionMessage
+            }
+        }
+    }
+
+    func validSession(allowInteraction: Bool = false) async throws -> SupabaseAccountSession {
+        guard phase == .signedIn, let project, var current = session else { throw BrowserAuthError.http(401) }
         guard !needsAuthorization else { throw BrowserAuthError.sessionEnded }
         if needsSessionSave {
             // Supabase can recover the parent of the latest token. A second
             // unsaved rotation would make the saved token too old to recover.
-            saveSession(session, project: project, allowInteraction: false)
+            saveSession(current, project: project, allowInteraction: allowInteraction)
             if needsSessionSave {
-                if session.expiresAt > .now { return session }
+                if current.expiresAt > .now { return current }
                 throw BrowserAuthError.keychain
             }
         }
-        if let refreshing { return try await refreshing.value }
-        let refresh = Task { try await sessionAccess.refresh(project, session) }
-        refreshing = refresh
-        defer { refreshing = nil }
-        let updated: SupabaseAccountSession
-        do {
-            updated = try await refresh.value
-        } catch BrowserAuthError.sessionEnded {
-            guard phase == .signedIn else { throw CancellationError() }
-            needsAuthorization = true
-            message = "Verify your Omnix account again to restore access."
-            throw BrowserAuthError.sessionEnded
+        guard current.expiresAt.timeIntervalSinceNow <= 60 else { return current }
+        if refreshing == nil {
+            // Another Omux instance can rotate the same session while this one sleeps.
+            if let saved = try? sessionAccess.read(project, false), saved.identity.id == current.identity.id,
+               saved.expiresAt > current.expiresAt {
+                current = saved
+                session = saved
+                if message == Self.connectionMessage { message = nil }
+            }
+            if current.expiresAt.timeIntervalSinceNow > 60 { return current }
+            let source = current
+            refreshing = Task {
+                defer { refreshing = nil }
+                do {
+                    let updated = try await sessionAccess.refresh(project, source)
+                    if phase == .signingOut { return updated }
+                    guard phase == .signedIn, session?.refreshToken == source.refreshToken else {
+                        throw CancellationError()
+                    }
+                    session = updated
+                    saveSession(updated, project: project, allowInteraction: allowInteraction)
+                    return updated
+                } catch BrowserAuthError.sessionEnded {
+                    if phase == .signedIn, session?.refreshToken == source.refreshToken {
+                        needsAuthorization = true
+                        message = "Verify your Omnix account again to restore access."
+                    }
+                    throw BrowserAuthError.sessionEnded
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    if phase == .signedIn, source.expiresAt > .now { return source }
+                    throw error
+                }
+            }
         }
-        guard phase == .signedIn, self.session?.refreshToken == session.refreshToken else { throw CancellationError() }
-        self.session = updated
-        needsAuthorization = false
-        saveSession(updated, project: project, allowInteraction: false)
+        guard let refreshing else { throw CancellationError() }
+        let updated = try await refreshing.value
+        guard phase == .signedIn, session?.refreshToken == updated.refreshToken else { throw CancellationError() }
         return updated
     }
 
@@ -249,14 +276,12 @@ final class BrowserAccount {
         phase = .confirming
         do {
             let session = try await SupabaseAuthAPI(project: project).exchange(code: code, verifier: attempt.verifier)
-            try sessionAccess.write(project, session, true)
             if identity?.id != session.identity.id { avatar = nil }
             self.session = session
             identity = session.identity
             needsAuthorization = false
             needsKeychainAccess = false
-            needsSessionSave = false
-            message = nil
+            saveSession(session, project: project, allowInteraction: true)
             phase = .signedIn
             Task { await refreshAvatar() }
         } catch {
