@@ -558,7 +558,10 @@ private func waitForScreen(_ hub: SessionHub, _ id: UUID, containing marker: Str
     let preferences = try #require(UserDefaults(suiteName: suite))
     defer { preferences.removePersistentDomain(forName: suite) }
     let windowID = UUID()
-    let model = AppModel(services: WorkspaceServices(preferences: preferences), windowID: windowID, directory: folder)
+    let helper = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent().appending(path: ".build/debug/omux-pty")
+    let model = AppModel(services: WorkspaceServices(preferences: preferences, terminalHelper: helper),
+                         windowID: windowID, directory: folder)
     defer { model.activeTerminal?.close() }
     let terminal = try #require(model.activeTerminal)
     let host = try #require(terminal.persistence, "The walkthrough needs the built Omux PTY helper.")
@@ -587,7 +590,7 @@ private func waitForScreen(_ hub: SessionHub, _ id: UUID, containing marker: Str
 
     model.shutdown()
     #expect(model.sessions.sessions.isEmpty)
-    let restored = AppModel(services: WorkspaceServices(preferences: preferences), windowID: windowID)
+    let restored = AppModel(services: WorkspaceServices(preferences: preferences, terminalHelper: helper), windowID: windowID)
     defer {
         restored.activeTerminal?.close()
         restored.shutdown()
