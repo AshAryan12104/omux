@@ -98,6 +98,9 @@ import Testing
 
         let invitation = try await fixture.start()
         _ = try await pair(client, to: invitation, on: fixture.host)
+        _ = try await fixture.snapshot(from: client, step: "Wait for disposable shell startup") {
+            $0.hasPrefix("OMUX_READY:")
+        }
 
         // 1. Running state
         let runningListed = try await fixture.listShell(using: client, step: "Read running shell from session list")
@@ -123,8 +126,8 @@ import Testing
         #expect(blockedSnapshot.session == blockedListed)
 
         // 3. Prompt answered from connected client
-        try await fixture.send("printf 'OMUX_ANSWERED\\n'", using: client, step: "Answer waiting prompt from client")
-        _ = try await fixture.snapshot(from: client, step: "Wait for prompt answer output") { $0 == "OMUX_ANSWERED" }
+        try await fixture.send("printf '\\nOMUX_ANSWERED\\n'", using: client, step: "Answer waiting prompt from client")
+        _ = try await fixture.snapshot(from: client, step: "Wait for prompt answer output") { $0.contains("OMUX_ANSWERED") }
         let workingListed = try await waitFor("Wait for blocked state to clear") {
             let listed = try await fixture.listShell(using: client, step: "Check cleared waiting state")
             return listed.activity == .working ? listed : nil
