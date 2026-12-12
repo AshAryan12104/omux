@@ -39,8 +39,10 @@ import Testing
 
         let invitation = try await fixture.start()
         let pairing = try await runStep("Connect the first client") { try await pair(first, to: invitation, on: fixture.host) }
+        var unexpectedDisconnects = 0
+        first.onDisconnect = { _ in unexpectedDisconnects += 1 }
         let original = try await fixture.listShell(using: first, step: "List the shell on the first connection")
-        #expect(fixture.host.clientCount == 1)
+        try #require(fixture.host.clientCount == 1)
         #expect(original.workspaceID == fixture.workspaceID)
         #expect(URL(fileURLWithPath: original.directory).resolvingSymlinksInPath().path == fixture.directory.resolvingSymlinksInPath().path)
         #expect(original.isRunning)
@@ -57,22 +59,34 @@ import Testing
         let firstMarker = "OMUX_RESULT:\(pid):1"
         try await fixture.send(command, using: first, step: "Send the first command")
         let beforeDisconnect = try await fixture.snapshot(from: first, step: "Read the first command result") { $0 == firstMarker }
-        #expect(beforeDisconnect.filter { $0.hasPrefix("OMUX_RESULT:") } == [firstMarker])
+        try #require(beforeDisconnect.filter { $0.hasPrefix("OMUX_RESULT:") } == [firstMarker])
+        print("Mac reconnect: one paired client listed the shell and read its initial and command snapshots.")
 
         first.disconnect()
-        await #expect(throws: RemoteSessionError.self, "The disconnected client still received a list reply.") {
-            try await first.sessions()
+        try await runStep("Request the terminal list while disconnected") {
+            do {
+                _ = try await first.sessions()
+                throw HarnessFailure(detail: "The disconnected client received a list reply.")
+            } catch RemoteSessionError.disconnected {
+                print("Mac reconnect: list while disconnected returned \(RemoteSessionError.disconnected.localizedDescription)")
+            }
         }
         _ = try await waitFor("Wait for the host to release the disconnected client") {
             fixture.host.clientCount == 0 ? true : nil
         }
-        try #require(fixture.host.enabled && fixture.shell.isRunning, "The host and shell must stay up during disconnect.")
+        try #require(fixture.host.enabled && fixture.host.error == nil && fixture.shell.isRunning,
+                     "The host and shell must stay up without a host error during disconnect.")
+        try #require(unexpectedDisconnects == 0, "A deliberate disconnect triggered the client's error callback.")
+        print("Mac reconnect: the host has zero clients, Mobile Access is enabled, and the shell is running.")
 
-        _ = try await runStep("Reconnect the same phone") { try await first.connect(to: pairing) }
+        _ = try await runStep("Reconnect the same client") { try await first.connect(to: pairing) }
         let restored = try await fixture.listShell(using: first, step: "List the same shell after reconnect")
-        #expect(restored.id == original.id && restored.isRunning)
+        try #require(restored.id == original.id && restored.isRunning)
         let resumed = try await fixture.snapshot(from: first, step: "Read retained output after reconnect") { $0 == firstMarker }
-        #expect(resumed.contains(ready))
+        try #require(resumed.contains(ready))
+        try #require(fixture.host.clientCount == 1 && fixture.host.error == nil && unexpectedDisconnects == 0,
+                     "Reconnecting the same client should restore one healthy connection.")
+        print("Mac reconnect: the same client listed the original shell and read its retained output.")
 
         try await fixture.send(command, using: first, step: "Send a command after reconnect")
         let countCheck = #"printf '\nOMUX_COUNT_CHECK:%s:%s\n' "$$" "$omux_count""#
