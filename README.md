@@ -7,8 +7,8 @@
 <p align="center">A native macOS terminal workspace with split panes, local web previews, and paired mobile access.</p>
 
 <p align="center">
-  <a href="https://github.com/bibek200620/omux/actions/workflows/build.yml"><img alt="Build and test workflow" src="https://github.com/bibek200620/omux/actions/workflows/build.yml/badge.svg?branch=main"></a>
-  <a href="https://github.com/bibek200620/omux/releases"><img alt="Omux release version" src="https://img.shields.io/github/v/release/bibek200620/omux?include_prereleases"></a>
+  <a href="https://github.com/Omnix-hq/omux/actions/workflows/build.yml"><img alt="Build and test workflow" src="https://github.com/Omnix-hq/omux/actions/workflows/build.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/Omnix-hq/omux/releases"><img alt="Omux release version" src="https://img.shields.io/github/v/release/Omnix-hq/omux?include_prereleases"></a>
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-blue"></a>
 </p>
 
@@ -22,7 +22,7 @@
 
 ## Part of the Omnix ecosystem
 
-Omux hosts terminals on your Mac. Pair it with [Omnix App](https://github.com/bibek200620/Omnix-App) to reach them from your phone. You can run [Omnix CLI](https://github.com/bibek200620/Omnix-CLI) in an Omux terminal and optionally link the CLI to the [hosted Omnix workspace](https://www.omni-x.co.in/). [Explore the Omnix ecosystem](https://www.omni-x.co.in/ecosystem).
+Omux hosts terminals on your Mac. Pair it with [Omnix App](https://github.com/Omnix-hq/Omnix-App) to reach them from your phone. You can run [Omnix CLI](https://github.com/Omnix-hq/Omnix-CLI) in an Omux terminal and optionally link the CLI to the [hosted Omnix workspace](https://www.omni-x.co.in/). [Explore the Omnix ecosystem](https://www.omni-x.co.in/ecosystem).
 
 ## Explore Omux
 
@@ -36,17 +36,17 @@ See the [macOS editor and Files panel](docs/user-guide.md#desktop-controls) in t
 
 | Platform | Download or build | Requirements |
 | --- | --- | --- |
-| Windows scaffold | [Build the desktop window from source](Windows/README.md) | Windows 11 x64, Node.js 22.12+. Interactive terminals are not available yet. |
-| macOS | [Download the preview ZIP](https://github.com/bibek200620/omux/releases) or build below | macOS 14+. The preview ZIP is Apple Silicon. |
+| Windows preview | [Install Omux and open your first workspace](Windows/README.md) | Windows 11 x64. PowerShell, Command Prompt, WSL, and local workspaces. |
+| macOS | [Download the preview ZIP](https://github.com/Omnix-hq/omux/releases) or build below | macOS 14+. The preview ZIP is Apple Silicon. |
 | Android | [Get the Android app on GitHub][omnix-mobile-latest] ![Latest Omnix Android version][omnix-mobile-version] | Android 8.0+ on ARM64 |
 | iPhone | [Build and run the Xcode project](Mobile/README.md) | iOS 17+, compatible Xcode, and device signing |
 
-The 0.1.0 and 0.1.1 Mac downloads use ad-hoc signing and were released without notarization. [Omux release notes and checksums](https://github.com/bibek200620/omux/releases)
+The 0.1.0 and 0.1.1 Mac downloads use ad-hoc signing and were released without notarization. [Omux release notes and checksums](https://github.com/Omnix-hq/omux/releases)
 
 On Mac, a blue dot in the toolbar lets you download an update and relaunch from inside Omux. You can also use **Omux → Check for Updates…**. The Omnix-App release page lists the current mobile downloads and their checksums. [In-app updates](docs/app-updates.md)
 
-[omnix-mobile-latest]: https://github.com/bibek200620/Omnix-App/releases/latest
-[omnix-mobile-version]: https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.github.com%2Frepos%2Fbibek200620%2FOmnix-App%2Freleases%2Flatest&query=%24.tag_name&label=Omnix%20Android
+[omnix-mobile-latest]: https://github.com/Omnix-hq/Omnix-App/releases/latest
+[omnix-mobile-version]: https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.github.com%2Frepos%2FOmnix-hq%2FOmnix-App%2Freleases%2Flatest&query=%24.tag_name&label=Omnix%20Android
 
 <details>
 <summary>Build the Mac app from source</summary>
@@ -54,7 +54,7 @@ On Mac, a blue dot in the toolbar lets you download an update and relaunch from 
 Install Swift 6.2 or later.
 
 ```sh
-git clone https://github.com/bibek200620/omux.git
+git clone https://github.com/Omnix-hq/omux.git
 cd omux
 ./scripts/build-app.sh
 open dist/omux.app
@@ -117,9 +117,12 @@ Account discovery lists available Macs. Pairing is confirmed on the Mac, and eac
 flowchart LR
     PR["Pull request or main update"] --> CI["Build and test"]
     CI --> Mac["Build and test macOS app"]
+    CI --> Win["Build and test Windows x64 installer"]
     CI --> APK["Build standalone Android APK"]
     Tag["Version tag v*"] --> Pack["Package notarized Mac ZIP and signed appcast"]
-    Pack --> Verify["Attest the Mac ZIP and check both files with SHA-256"]
+    Tag --> Installer["Build and test Windows x64 installer"]
+    Pack --> Verify["Checksum desktop release files"]
+    Installer --> Verify
     Mobile["Latest Omnix-App release"] --> Draft
     Verify --> Draft["Draft GitHub prerelease"]
     Draft --> Review["Maintainer reviews and publishes"]
@@ -127,19 +130,19 @@ flowchart LR
 
 | Workflow | Trigger | Output |
 | --- | --- | --- |
-| [Build and test](.github/workflows/build.yml) | Pull requests, pushes to `main`, or manual run | macOS app and Swift tests, plus the standalone Android debug APK |
-| [Security regressions](.github/workflows/security-regressions.yml) | Pull requests, pushes to `main`, or manual run | Account-isolation SQL tests against disposable PostgreSQL |
+| [Build and test](.github/workflows/build.yml) | Pull requests, pushes to `main`, or manual run | macOS app and Swift tests, Windows x64 installer and verification record, and standalone Android debug APK |
+| [Security regressions](.github/workflows/security-regressions.yml) | Pull requests, pushes to `main`, or manual run | Account-isolation SQL tests and offline push delivery tests |
 | [Dependency review](.github/workflows/dependency-review.yml) | Pull requests | Blocks new dependencies with moderate or higher known vulnerabilities |
-| [CodeQL](.github/workflows/codeql.yml) | Pushes to `main`, weekly, or manual run | Swift and Java/Kotlin code scanning |
-| [Package preview release](.github/workflows/release.yml) | A pushed `v*` tag | Notarized Apple Silicon ZIP, signed macOS appcast, checksums, and a link to the latest Omnix-App Android download |
+| [CodeQL](.github/workflows/codeql.yml) | Pull requests to `main`, pushes to `main`, weekly, or manual run | Swift, Java/Kotlin, and JavaScript/TypeScript code scanning |
+| [Package preview release](.github/workflows/release.yml) | A pushed `v*` tag | Notarized Apple Silicon ZIP, signed macOS appcast, tested Windows x64 preview installer, checksums, and a link to the latest Omnix-App release |
 
-Verify the Omux Mac ZIP with `gh attestation verify <file> --repo bibek200620/omux`. Use the checksums published with the [Omnix-App release][omnix-mobile-latest] to verify its APK.
+For new, attested Omux Mac ZIPs, use `gh attestation verify <file> --repo Omnix-hq/omux`. For an older attestation, verify against its original signing repository and provenance; the repository transfer does not re-sign existing archives. Ad-hoc previews without attestations must be checked against their published checksums. Use the checksums published with the [Omnix-App release][omnix-mobile-latest] to verify its APK.
 
 ## Community
 
-- **Ask a question** in [GitHub Discussions Q&A](https://github.com/bibek200620/omux/discussions/14).
-- **Propose a decision** in the [project decision log](https://github.com/bibek200620/omux/discussions/13). Include the problem, proposed behavior, trade-offs, and verification.
-- **Pick an issue** from the [contributor backlog](https://github.com/bibek200620/omux/issues), including [good first issues](https://github.com/bibek200620/omux/labels/good%20first%20issue).
+- **Ask a question** in [GitHub Discussions Q&A](https://github.com/Omnix-hq/omux/discussions/14).
+- **Propose a decision** in the [project decision log](https://github.com/Omnix-hq/omux/discussions/13). Include the problem, proposed behavior, trade-offs, and verification.
+- **Pick an issue** from the [contributor backlog](https://github.com/Omnix-hq/omux/issues), including [good first issues](https://github.com/Omnix-hq/omux/labels/good%20first%20issue).
 - **Send a patch** using the [contributing guide](CONTRIBUTING.md) and [code of conduct](CODE_OF_CONDUCT.md).
 - **Report a vulnerability privately** using the [security policy](SECURITY.md).
 
@@ -147,16 +150,7 @@ Verify the Omux Mac ZIP with `gh attestation verify <file> --repo bibek200620/om
 
 Thanks to everyone who has contributed a merged pull request to Omux.
 
-[View contributor credits and merged PR totals](https://github.com/bibek200620/omux/blob/contributor-credits/CONTRIBUTORS.md).
-<!-- CONTRIBUTORS:START -->
-
-| Contributor | Merged PRs |
-| --- | ---: |
-| Thanks, [@fainir](https://github.com/fainir), for your first contribution! | 1 |
-| Thanks, [@mir-ashiq](https://github.com/mir-ashiq), for your first contribution! | 1 |
-| Thanks, [@suirindo](https://github.com/suirindo), for your first contribution! | 1 |
-
-<!-- CONTRIBUTORS:END -->
+[View contributor credits and merged PR totals](https://github.com/Omnix-hq/omux/blob/contributor-credits/CONTRIBUTORS.md).
 
 ## License and credits
 
