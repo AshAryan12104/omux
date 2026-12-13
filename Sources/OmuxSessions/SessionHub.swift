@@ -182,7 +182,6 @@ public final class SessionHub {
 
     public func unregister(_ id: UUID) {
         guard let endpoint = endpoints.removeValue(forKey: id) else { return }
-        receipts.removeAll { $0.terminal == id }
         emit(.closed, info: endpoint.info)
     }
 

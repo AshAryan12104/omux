@@ -194,6 +194,49 @@ import Testing
         #expect(exitedListed.requiresMacReview == nil)
         #expect(exitedSnapshot.session == exitedListed)
     }
+    @Test func acceptedReplySurvivesTemporaryDetachment() throws {
+        let hub = SessionHub()
+        let terminalID = UUID()
+        let workspaceID = UUID()
+        let attentionID = UUID()
+        let requestID = UUID()
+        let blockedInfo = TerminalSessionInfo(
+            id: terminalID,
+            workspaceID: workspaceID,
+            title: "Shell",
+            directory: "/tmp",
+            columns: 80,
+            rows: 24,
+            isRunning: true,
+            activity: .blocked,
+            attentionID: attentionID
+        )
+
+        var writeCount = 0
+        hub.register(blockedInfo, screen: { [] }, write: { _ in writeCount += 1 })
+
+        try hub.reply(Data("y\r".utf8), to: terminalID, attention: attentionID, request: requestID)
+        #expect(writeCount == 1)
+        #expect(hub.acceptedReply(requestID, to: terminalID, attention: attentionID))
+
+        // Temporary detachment calls unregister()
+        hub.unregister(terminalID)
+        #expect(hub.acceptedReply(requestID, to: terminalID, attention: attentionID))
+
+        // Reopen the persistent terminal with the same prompt state
+        hub.register(blockedInfo, screen: { [] }, write: { _ in writeCount += 1 })
+        #expect(hub.acceptedReply(requestID, to: terminalID, attention: attentionID))
+
+        // Retrying the already accepted reply must be a no-op
+        try hub.reply(Data("y\r".utf8), to: terminalID, attention: attentionID, request: requestID)
+        #expect(writeCount == 1)
+
+        let listed = try #require(hub.sessions.first(where: { $0.id == terminalID }))
+        let snapshot = try #require(hub.snapshot(for: terminalID))
+        #expect(listed.activity == .working)
+        #expect(listed.attentionID == nil)
+        #expect(snapshot.session == listed)
+    }
 }
 
 @MainActor
