@@ -5,6 +5,7 @@ import OmuxSessions
 @Observable
 final class WorkspaceServices {
     let preferences: UserDefaults
+    let terminalHelper: URL?
     let sessions = SessionHub()
     let mobileAccess: RemoteSessionHost
     let deviceSharing: DesktopDeviceSharing
@@ -18,8 +19,9 @@ final class WorkspaceServices {
     private static let bookmarksKey = "BrowserBookmarks.v1"
     private static let agentsKey = "AgentSessions.v1"
 
-    init(preferences: UserDefaults = .standard) {
+    init(preferences: UserDefaults = .standard, terminalHelper: URL? = nil) {
         self.preferences = preferences
+        self.terminalHelper = terminalHelper
         mobileAccess = RemoteSessionHost(hub: sessions)
         deviceSharing = DesktopDeviceSharing(defaults: preferences)
         workspaceTemplates = preferences.data(forKey: Self.templatesKey)
@@ -1092,7 +1094,7 @@ final class AppModel {
     private func makeTerminal(directory: URL, workspaceID: UUID, saved: SavedTerminal? = nil,
                               connection: WorkspaceConnection? = nil) -> Surface {
         let session = TerminalSession(directory: directory, workspaceID: workspaceID, hub: sessions,
-                                      saved: saved, keepAlive: true, connection: connection)
+                                      saved: saved, keepAlive: true, helper: services.terminalHelper, connection: connection)
         observeBell(from: session, workspaceID: workspaceID)
         return Surface(content: .terminal(session))
     }
