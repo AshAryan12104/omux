@@ -136,7 +136,7 @@ struct DesktopAccountMenu: View {
                       Task {
                           await model.account.signOut()
                           model.showsAccount = true
-                          if action == .switchAccount { await model.account.startSignIn(chooseAccount: true) }
+
                       }
                   })
         }

@@ -261,7 +261,7 @@ test('preload exposes fixed workspace, terminal, and preview operations', () => 
     process: { platform: 'win32', versions: { electron: 'fixture' } }
   });
   assert.equal(bridge.name, 'omux');
-  assert.deepEqual(Object.keys(bridge.value).sort(), ['electronVersion', 'platform', 'preview', 'terminal', 'workspace']);
+  assert.deepEqual(Object.keys(bridge.value).sort(), ['electronVersion', 'phone', 'platform', 'preview', 'terminal', 'updates', 'workspace']);
   bridge.value.terminal.write('fixture', 'echo hello');
   assert.deepEqual(calls, [['terminal:write', 'fixture', 'echo hello']]);
   bridge.value.preview.open('http://localhost:3000');

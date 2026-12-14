@@ -8,6 +8,72 @@ final class WorkspaceServices {
     let terminalHelper: URL?
     let sessions = SessionHub()
     let mobileAccess: RemoteSessionHost
+    struct Receipt: Codable, Identifiable {
+        var id: String { path }
+        let path: String
+        let temporary: Bool
+        let date: Date
+        var identity: String? = nil
+
+        static func fingerprint(_ path: String) -> String? {
+            guard let info = try? FileManager.default.attributesOfItem(atPath: path),
+                  info[.type] as? FileAttributeType == .typeRegular,
+                  let volume = info[.systemNumber], let inode = info[.systemFileNumber] else { return nil }
+            return "\(volume):\(inode)"
+        }
+
+        var available: Bool {
+            guard let current = Self.fingerprint(path) else { return false }
+            return identity == nil || current == identity
+        }
+    }
+
+    func changeReceipt(_ item: Receipt, name: String?) throws {
+        guard let index = receipts.firstIndex(where: { $0.path == item.path && $0.date == item.date }),
+              item.available else { throw CocoaError(.fileNoSuchFile) }
+        let file = URL(fileURLWithPath: item.path)
+        if let name {
+            guard name != file.lastPathComponent else { return }
+            guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  name != ".", name != "..", name.utf8.count <= 255,
+                  !name.contains("/"), !name.contains("\\"), !name.contains(":"),
+                  !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+            else { throw CocoaError(.fileWriteInvalidFileName) }
+            let target = file.deletingLastPathComponent().appending(component: name, directoryHint: .notDirectory)
+            try FileManager.default.moveItem(at: file, to: target)
+            receipts.removeAll { $0.path == target.path }
+            if let position = receipts.firstIndex(where: { $0.path == item.path }) {
+                receipts[position] = Receipt(path: target.path, temporary: item.temporary, date: item.date,
+                                             identity: item.identity)
+            }
+        } else {
+            try FileManager.default.trashItem(at: file, resultingItemURL: nil)
+            receipts.remove(at: index)
+        }
+        saveReceipts()
+    }
+
+    private static let receiptKey = "MobileReceipts.v1"
+    private(set) var receipts: [Receipt] = []
+
+    func clearReceipts() {
+        receipts = []
+        preferences.removeObject(forKey: Self.receiptKey)
+    }
+
+    private func record(_ url: URL, temporary: Bool) {
+        let receipt = Receipt(path: url.path(percentEncoded: false), temporary: temporary, date: .now, identity: Receipt.fingerprint(url.path))
+        receipts.removeAll { $0.path == receipt.path }
+        receipts.insert(receipt, at: 0)
+        receipts = Array(receipts.prefix(200))
+        saveReceipts()
+    }
+
+    private func saveReceipts() {
+        if let data = try? JSONEncoder().encode(receipts.filter { !$0.temporary }) {
+            preferences.set(data, forKey: Self.receiptKey)
+        }
+    }
     let deviceSharing: DesktopDeviceSharing
     let account = BrowserAccount()
     var workspaceTemplates: [String: SavedWorkspace]
@@ -32,6 +98,28 @@ final class WorkspaceServices {
             .flatMap { try? JSONDecoder().decode([BrowserBookmark].self, from: $0) } ?? []
         agentRecords = preferences.data(forKey: Self.agentsKey)
             .flatMap { try? JSONDecoder().decode([AgentRecord].self, from: $0) } ?? []
+        receipts = preferences.data(forKey: Self.receiptKey)
+            .flatMap { try? JSONDecoder().decode([Receipt].self, from: $0) } ?? []
+        // Upgrade receipts saved before file identifiers were recorded.
+        for index in receipts.indices where receipts[index].identity == nil {
+            let path = receipts[index].path
+            receipts[index].identity = Receipt.fingerprint(path) ?? "unavailable"
+        }
+        if !receipts.isEmpty { saveReceipts() }
+        mobileAccess.accountPermitsAccess = { [weak self] in self?.account.permitsMobileAccess == true }
+        mobileAccess.approveMobileWrite = { detail in
+            guard NSApp.isActive else { return false }
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Allow this phone action once?"
+            alert.informativeText = detail + "\nCheck the terminal and any pending input. This can run code as you."
+            alert.addButton(withTitle: "Deny").keyEquivalent = "\r"
+            alert.addButton(withTitle: "Allow once").keyEquivalent = ""
+            return alert.runModal() == .alertSecondButtonReturn
+        }
+        mobileAccess.onFileReceived = { [weak self] file, temporary in
+            self?.record(file, temporary: temporary)
+        }
     }
 
     func saveTemplates() {
@@ -271,6 +359,8 @@ final class AppModel {
 
     private func insertWorkspace(_ workspace: Workspace, after id: UUID?) {
         let index = workspaces.firstIndex { $0.id == id }.map { $0 + 1 } ?? workspaces.endIndex
+        workspace.owner = self
+        workspace.creationOrder = (workspaces.map(\.creationOrder).max() ?? 0) + 1
         workspaces.insert(workspace, at: index)
         select(workspace)
     }
@@ -330,6 +420,20 @@ final class AppModel {
         }
         closedWorkspaces.remove(at: index)
         insertWorkspace(workspace, after: selectedWorkspaceID)
+    }
+
+    var sidebarWorkspaces: [Workspace] {
+        let pinned = workspaces.filter(\.isPinned)
+        let rest = workspaces.filter { !$0.isPinned }
+        guard sidebarMode == .groups else { return pinned + rest }
+        var order: [String] = []
+        var grouped: [String: [Workspace]] = [:]
+        for workspace in rest {
+            if grouped[workspace.group] == nil { order.append(workspace.group) }
+            grouped[workspace.group, default: []].append(workspace)
+        }
+        let names = order.filter { pinnedGroups.contains($0) } + order.filter { !pinnedGroups.contains($0) }
+        return pinned + names.flatMap { grouped[$0] ?? [] }
     }
 
     func editWorkspaceDetails() {
@@ -1223,6 +1327,8 @@ final class AppModel {
         var selected: Workspace?
         for (index, saved) in layout.workspaces.enumerated() {
             guard let workspace = makeWorkspace(from: saved) else { continue }
+            workspace.owner = self
+            workspace.creationOrder = saved.creationOrder ?? index + 1
             workspaces.append(workspace)
             if index == layout.selectedIndex { selected = workspace }
         }

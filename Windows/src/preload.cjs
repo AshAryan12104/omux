@@ -9,7 +9,12 @@ function listen(channel, callback) {
 contextBridge.exposeInMainWorld('omux', Object.freeze({
   platform: process.platform,
   electronVersion: process.versions.electron,
+  updates: (op, arg) => ipcRenderer.invoke("updates:action", op, arg),
+  phone: (op, arg) => ipcRenderer.invoke('phone:action', op, arg),
   workspace: {
+    copy: text => ipcRenderer.invoke('workspace:copy', text),
+    choose: () => ipcRenderer.invoke('workspace:choose'),
+    branch: folder => ipcRenderer.invoke('workspace:branch',folder),
     load: () => ipcRenderer.invoke('workspace:read'),
     save: data => ipcRenderer.invoke('workspace:save', data),
     open: () => ipcRenderer.invoke('workspace:open')

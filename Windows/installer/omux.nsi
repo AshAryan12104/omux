@@ -12,6 +12,22 @@ UninstPage instfiles
 
 !define UninstallKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\Omux"
 
+!include FileFunc.nsh
+Var UpdatePID
+Function .onInit
+  ${GetParameters} $0
+  ${GetOptions} $0 "/UPDATEPID=" $UpdatePID
+  StrCmp $UpdatePID "" done
+  SetSilent silent
+  System::Call 'kernel32::OpenProcess(i 0x100000, i 0, i $UpdatePID) p.r1'
+  StrCmp $1 0 done
+  System::Call 'kernel32::WaitForSingleObject(p r1, i 60000) i.r2'
+  System::Call 'kernel32::CloseHandle(p r1)'
+  StrCmp $2 0 done
+  Abort
+done:
+FunctionEnd
+
 Section "Install Omux"
   SetShellVarContext current
   SetOutPath "$INSTDIR"
@@ -26,6 +42,8 @@ Section "Install Omux"
   WriteRegStr HKCU "${UninstallKey}" "UninstallString" '"$INSTDIR\Uninstall Omux.exe"'
   WriteRegDWORD HKCU "${UninstallKey}" "NoModify" 1
   WriteRegDWORD HKCU "${UninstallKey}" "NoRepair" 1
+  StrCmp $UpdatePID "" +2
+  Exec '"$INSTDIR\Omux.exe"'
 SectionEnd
 
 Section "Uninstall"

@@ -158,6 +158,26 @@ enum GitWorktree {
         return pull
     }
 
+    static func repositoryName(in folder: URL) -> String? {
+        var root = folder.standardizedFileURL
+        while root.path != "/" {
+            let marker = root.appendingPathComponent(".git")
+            var directory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: marker.path, isDirectory: &directory) {
+                if !directory.boolValue, let pointer = readLine(from: marker), pointer.hasPrefix("gitdir: ") {
+                    let git = URL(fileURLWithPath: String(pointer.dropFirst(8)), isDirectory: true, relativeTo: root)
+                    if let common = readLine(from: git.appendingPathComponent("commondir")) {
+                        let shared = URL(fileURLWithPath: common, isDirectory: true, relativeTo: git).standardizedFileURL
+                        if shared.lastPathComponent == ".git" { return shared.deletingLastPathComponent().lastPathComponent }
+                    }
+                }
+                return root.lastPathComponent
+            }
+            root.deleteLastPathComponent()
+        }
+        return nil
+    }
+
     static func branch(in folder: URL) -> String? {
         var directory = folder.standardizedFileURL
         while true {

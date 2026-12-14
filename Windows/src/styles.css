@@ -48,7 +48,7 @@ button:focus-visible, select:focus-visible, .divider:focus-visible { outline: 2p
 footer { justify-content: space-between; gap: 12px; min-height: 28px; padding: 5px 14px; color: var(--muted); border-top: 1px solid var(--border); }
 #show-preview { margin-left: auto; }
 body { grid-template-columns: minmax(0, 1fr); }
-body:has(#local-preview:not([hidden])) { grid-template-columns: minmax(0, 1fr) minmax(320px, 44%); }
+body:has(#received-preview:not([hidden])), body:has(#local-preview:not([hidden])) { grid-template-columns: minmax(0, 1fr) minmax(320px, 44%); }
 body > header, body > .toolbar, body > footer { grid-column: 1 / -1; }
 #local-preview {
   grid-column: 2; grid-row: 3;
@@ -63,3 +63,47 @@ body > header, body > .toolbar, body > footer { grid-column: 1 / -1; }
 #preview-status { padding: 7px 10px; color: var(--muted); border-bottom: 1px solid var(--border); }
 #preview-status:is([data-state="error"], [data-state="blocked"]) { color: #ffb3a7; }
 #preview-surface { flex: 1; min-height: 0; }
+
+.desk { display:grid; grid-template-columns:clamp(170px,20vw,235px) minmax(0,1fr); min-height:0; }
+.rail { display:flex; flex-direction:column; gap:10px; padding:14px 9px; min-height:0; border-right:1px solid var(--border); }
+#tabs { flex-direction:column; overflow:auto; flex:1; }
+.tab button:first-child { flex:1; min-width:0; text-align:left; text-overflow:ellipsis; overflow:hidden; }
+.tab button:first-child::after { content:attr(data-status) " · " attr(data-detail); overflow:hidden; text-overflow:ellipsis; display:block; color:var(--muted); font-size:12px; margin:4px 0; }
+#branch { color:#a8caff; overflow-wrap:anywhere; }
+.rail-actions { display:flex; gap:5px; }
+#naming { border:1px solid var(--border); border-radius:12px; padding:20px; }
+#workspace-name { display:block; margin:12px 0; padding:8px; font:inherit; }
+.terminal-view .xterm, .terminal-view .xterm .xterm-viewport, .terminal-view .xterm .xterm-screen { cursor:default; }
+.terminal-view .xterm:active .xterm-screen { cursor:text; }
+dialog { background:var(--panel); color:inherit; border:1px solid #435063; border-radius:14px; max-width:min(460px,90vw); padding:22px; }
+dialog::backdrop { background:#05091299; }
+dialog button { margin:4px 6px 4px 0; }
+#connection { width:440px; }
+.heading { display:flex; justify-content:space-between; align-items:center; gap:10px; }
+.heading h2 { margin:0; font-size:19px; }
+#connection p, #protect p { line-height:1.5; color:#bac6d7; }
+#connection label, #connection select, #connection input { display:block; width:100%; margin:8px 0; }
+#connection select, #connection input { font:inherit; background:#101216; padding:9px; color:inherit; border:1px solid #435063; border-radius:7px; }
+#connection .primary { background:#2862b8; padding:7px 14px; }
+#qr { display:block; margin:16px auto; max-width:95%; }
+#phone-error { color:#ffb3a7; }
+#records { margin:18px 0; overflow-wrap:anywhere; }
+#records article { padding:12px 0; border-top:1px solid var(--border); }
+#records code { display:block; margin-bottom:8px; user-select:text; }
+#records p { margin:4px 0; font-size:12px; }
+#received { margin-left:auto; }
+#runtime { font-size:11px; }
+@media(max-width:840px) { #folder {display:none;} header {gap:5px;} }
+#records strong { cursor:text; user-select:none; }
+#records input { width:55%; padding:6px; }
+#received-preview { grid-column:2; grid-row:3; min-height:0; display:flex; flex-direction:column; background:var(--panel); border-left:1px solid var(--border); }
+#received-title { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#received-content { flex:1; min-height:0; padding:12px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; }
+#received-content :is(img,video) { width:100%; height:100%; object-fit:contain; }
+#update-banner { color:#a7d2ff; background:#163556; border-color:#2c5784; }
+#updates { width:min(420px,90vw); padding:20px; }
+#updates label { display:flex; gap:8px; align-items:center; margin:16px 0; }
+#updates input { width:18px; height:18px; }
+#updates h2 { margin:0; font-size:18px; }
+#update-info { color:var(--muted); }
+#status { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }

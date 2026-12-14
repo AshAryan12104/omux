@@ -562,3 +562,105 @@ func pair(_ client: RemoteTerminalClient, to invitation: SessionPairing, on host
         }
     }
 }
+
+@MainActor
+@Test func embeddedInvitationRequiresActiveRoute() async throws {
+    let host = RemoteSessionHost(hub: SessionHub())
+    let address = "100.64.0.9"
+    var opened: UInt16?
+    var closed: UInt16?
+    var acknowledge: (@MainActor (Bool) -> Void)?
+    host.embeddedAddress = address
+    host.openTunnel = { port, reply in opened = port; acknowledge = reply }
+    host.closeTunnel = { closed = $0 }
+    host.start()
+    defer { host.stop() }
+    for outcome in [false, true] {
+        opened = nil
+        acknowledge = nil
+        host.issueInvitation(access: .init(), address: address)
+        for _ in 0..<80 where opened == nil { try await Task.sleep(for: .milliseconds(20)) }
+        let port = try #require(opened)
+        #expect(host.pairing(for: address) == nil)
+        acknowledge?(outcome)
+        #expect((host.pairing(for: address) != nil) == outcome)
+        #expect(host.pairing(for: "127.0.0.1") == nil)
+        host.cancelInvitation()
+        #expect(closed == port)
+        #expect(host.approvedAddress == nil)
+        acknowledge?(true)
+        #expect(host.pairing(for: address) == nil)
+    }
+}
+
+@MainActor
+@Test func uploadPastesFinalPathAndFirstPreviewRequestReachesServer() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let hub = SessionHub()
+    let host = RemoteSessionHost(hub: hub)
+    let client = RemoteTerminalClient()
+    defer { client.disconnect(); host.stop() }
+    var receipts: [String] = []
+    host.onFileReceived = { url, temporary in
+        receipts.append((temporary ? "temp " : "saved ") + url.path)
+    }
+    var files = [URL]()
+    let id = UUID()
+    let info = TerminalSessionInfo(id: id, workspaceID: UUID(), title: "Local",
+        directory: folder.path, columns: 80, rows: 24, isRunning: true)
+    hub.register(info, screen: { [] }, attach: { files.append($0); return true },
+                 write: { _ in preconditionFailure("Unexpected terminal submission") })
+    host.start()
+    host.issueInvitation(access: .init(readOnly: false))
+    for _ in 0..<100 where host.starting { try await Task.sleep(for: .milliseconds(20)) }
+    let invitation = try #require(host.pairing(for: "127.0.0.1"))
+    _ = try await pair(client, to: invitation, on: host)
+    for paste in [false, true] {
+        _ = try await client.request(.attachmentStart, sessionID: id, attachmentName: "a photo.jpg",
+                                     pasteUpload: paste, uploadFolder: "", uploadConflict: "keepBoth")
+        _ = try await client.request(.attachmentChunk, sessionID: id, bytes: Data([1,2,3]))
+        let reply = try await client.request(.attachmentFinish, sessionID: id)
+        #expect(reply.pastedUpload == paste)
+        #expect(files.count == (paste ? 1 : 0))
+        if paste {
+            #expect(reply.uploadedPath == files.first?.path)
+            let contents = try Data(contentsOf: files[0])
+            #expect(contents == Data([1,2,3]))
+        }
+    }
+
+    #expect(receipts.count == 2)
+    #expect(receipts.last == "saved " + files[0].path)
+    _ = try await client.request(.attachmentStart, sessionID: id, attachmentName: "clip.mov")
+    _ = try await client.request(.attachmentChunk, sessionID: id, bytes: Data([1, 2]))
+    let temporary = try await client.request(.attachmentFinish, sessionID: id)
+    #expect(temporary.uploadedPath == files.last?.path)
+    #expect(receipts.last == "temp " + files[1].path)
+
+    // A newline-delimited request sent immediately after the switch must
+    // reach the preview socket rather than the control frame parser.
+    let parameters = NWParameters.tcp
+    parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+    let echo = try NWListener(using: parameters)
+    defer { echo.cancel() }
+    echo.newConnectionHandler = { socket in
+        socket.start(queue: .main)
+        socket.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, _, _ in
+            guard let data, let request = try? JSONDecoder().decode(RemoteRequest.self, from: data),
+                  let response = try? JSONEncoder().encode(RemoteReply(id: request.id, accepted: true)) else {
+                socket.cancel()
+                return
+            }
+            socket.send(content: response + Data([10]), completion: .contentProcessed { _ in socket.cancel() })
+        }
+    }
+    echo.start(queue: .main)
+    for _ in 0..<100 where (echo.port?.rawValue ?? 0) == 0 { try await Task.sleep(for: .milliseconds(20)) }
+    let port = try #require(echo.port?.rawValue)
+    host.sharePreview(port) { await Task.yield(); return true }
+    _ = try await client.request(.previewOpen, previewPort: port)
+    let answer = try await client.request(.list)
+    #expect(answer.accepted == true)
+}

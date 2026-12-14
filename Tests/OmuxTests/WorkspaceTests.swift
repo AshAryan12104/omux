@@ -675,3 +675,53 @@ private func waitForScreen(_ hub: SessionHub, _ id: UUID, containing marker: Str
     #expect(OmnixTaskProjects.folder(for: task, preferences: preferences)?.path == folder.standardizedFileURL.path)
     #expect(OmnixTaskProjects.folder(for: unrelated, preferences: preferences) == nil)
 }
+
+@MainActor
+@Test func mobileReceiptsPersistOnlySavedPaths() {
+    let suite = "omux.receipts." + UUID().uuidString
+    let preferences = UserDefaults(suiteName: suite)!
+    defer { preferences.removePersistentDomain(forName: suite) }
+    let services = WorkspaceServices(preferences: preferences)
+    let photo = URL(fileURLWithPath: "/tmp/edited photo.png")
+    services.mobileAccess.onFileReceived?(photo, false)
+    services.mobileAccess.onFileReceived?(photo, false)
+    services.mobileAccess.onFileReceived?(URL(fileURLWithPath: "/tmp/video.mov"), true)
+    #expect(services.receipts.count == 2)
+    let reopened = WorkspaceServices(preferences: preferences)
+    #expect(reopened.receipts.map(\.path) == [photo.path])
+    reopened.clearReceipts()
+    #expect(WorkspaceServices(preferences: preferences).receipts.isEmpty)
+}
+
+@MainActor
+@Test func receiptActions() throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let suite = "omux.receipts." + UUID().uuidString
+    let preferences = UserDefaults(suiteName: suite)!
+    defer { preferences.removePersistentDomain(forName: suite) }
+    let services = WorkspaceServices(preferences: preferences)
+    let file = dir.appending(path: "photo.png")
+    try Data([1]).write(to: file)
+    try Data([2]).write(to: dir.appending(path: "other.png"))
+    services.mobileAccess.onFileReceived?(file, false)
+    let item = services.receipts[0]
+    #expect(item.available)
+    for invalid in ["../bad", "other.png", ""] {
+        do {
+            try services.changeReceipt(item, name: invalid)
+            preconditionFailure("Should reject invalid or conflicting names")
+        } catch {}
+    }
+    try services.changeReceipt(item, name: "renamed image.png")
+    let renamed = dir.appending(path: "renamed image.png")
+    let again = WorkspaceServices(preferences: preferences)
+    #expect(again.receipts.first?.path == renamed.path)
+    #expect(again.receipts[0].available)
+    try FileManager.default.moveItem(at: renamed, to: file)
+    try Data([3]).write(to: renamed)
+    #expect(!again.receipts[0].available)
+    again.clearReceipts()
+    #expect(FileManager.default.fileExists(atPath: renamed.path))
+}

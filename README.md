@@ -37,13 +37,14 @@ See the [macOS editor and Files panel](docs/user-guide.md#desktop-controls) in t
 | Platform | Download or build | Requirements |
 | --- | --- | --- |
 | Windows preview | [Install Omux and open your first workspace](Windows/README.md) | Windows 11 x64. PowerShell, Command Prompt, WSL, and local workspaces. |
+| Linux preview | [Install the Linux desktop app](Windows/README.md#linux-x64) | x86-64, glibc, GTK 3, desktop keyring recommended |
 | macOS | [Download the preview ZIP](https://github.com/Omnix-hq/omux/releases) or build below | macOS 14+. The preview ZIP is Apple Silicon. |
 | Android | [Get the Android app on GitHub][omnix-mobile-latest] ![Latest Omnix Android version][omnix-mobile-version] | Android 8.0+ on ARM64 |
 | iPhone | [Build and run the Xcode project](Mobile/README.md) | iOS 17+, compatible Xcode, and device signing |
 
 The 0.1.0 and 0.1.1 Mac downloads use ad-hoc signing and were released without notarization. [Omux release notes and checksums](https://github.com/Omnix-hq/omux/releases)
 
-On Mac, a blue dot in the toolbar lets you download an update and relaunch from inside Omux. You can also use **Omux → Check for Updates…**. The Omnix-App release page lists the current mobile downloads and their checksums. [In-app updates](docs/app-updates.md)
+Starting with v0.2.0, update-enabled desktop builds announce new releases and keep a download button at the bottom left. Enable automatic downloads from the **Omux** menu on Mac or **Updates** on Windows and Linux. Save work before installing and restarting. [In-app updates](docs/app-updates.md)
 
 [omnix-mobile-latest]: https://github.com/Omnix-hq/Omnix-App/releases/latest
 [omnix-mobile-version]: https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.github.com%2Frepos%2FOmnix-hq%2FOmnix-App%2Freleases%2Flatest&query=%24.tag_name&label=Omnix%20Android
@@ -63,6 +64,24 @@ open dist/omux.app
 The build fetches SwiftTerm through Swift Package Manager. Use `./scripts/build-app.sh release` for an optimized build. See the [build and signing guide](docs/user-guide.md#build-and-run).
 
 </details>
+
+## Organize terminal workspaces
+
+On Mac, automatic names follow the focused local terminal’s repository, including linked worktrees. Duplicate names get numbers in creation order. A custom name takes priority. Closing a workspace with a detected job or open agent asks for confirmation. Drag to select output and press Command-C to copy while the terminal updates.
+
+After a local rebuild, macOS may ask for Keychain access to restore your saved sign-in. Verify the app before granting access.
+
+Command-Q waits for an in-progress session refresh and retries a pending Keychain save. If saving fails, cancel quitting and choose **Account → Save Sign-In Again**. Quitting ends live mobile connections. **Sign Out** removes the saved account.
+
+On Mac and Windows, choose **Received** to copy a path or reveal a file. **Open** previews supported files in the right panel. Double-click the filename to rename it in place. **Delete** asks before moving the file to Trash or the Recycle Bin. Clearing history keeps the files. The phone retains the original transfer path after desktop changes. On Android, open **Sessions → Sent files** or **Options → Sent files** inside a terminal. Select a file and choose **Copy path** or, inside a writable terminal, **Paste in terminal**. Review the pasted path before pressing Enter. The phone list is scoped to the current account and computer pairing. Pairing again with a new QR code can start a new list.
+
+Each list keeps up to 200 recent paths from confirmed transfers. Upload saves to the active terminal directory or the existing subfolder you select. Temporary attachments use a private omux-mobile folder under the Mac temporary directory and last up to 15 minutes while access remains active. Clearing history on one device leaves files and the other device’s list untouched.
+
+On Android, choose **Save and paste** to insert the saved Mac file path into the active terminal without pressing Enter. Check the path and add instructions before submitting to an agent that can read the file. Choose **Save only** to store the file without changing terminal input. The confirmation shows the final Mac path. Shared phone previews support local servers on IPv4 and IPv6 loopback. Share the port again after restarting Omux.
+
+On Mac, right-click a workspace in the sidebar to rename it or move it up or down. The sidebar shows activity, the folder and available Git details. An updated Omnix phone client follows the Mac sidebar order and uses workspace names for terminal sessions. Updated clients and hosts accept files, photos and videos up to 64 MB each in writable local terminals.
+
+The [Windows preview](Windows/README.md#start-a-workspace) saves workspace names and order locally. Builds with **Mobile access** can pair one Android phone per session, share a development server and receive uploads. See [Windows setup](Windows/README.md#connect-android-to-windows).
 
 ## Workflows
 
@@ -89,6 +108,16 @@ The build fetches SwiftTerm through Swift Package Manager. Use `./scripts/build-
 </p>
 
 These screenshots show the Android app paired to the Mac workspace above. For access away from home, keep Omux running on an awake, unlocked Mac and connect both devices through a reachable private network such as Tailscale. [Mobile access guide](docs/user-guide.md#pair-a-phone)
+
+Open the Omux menu bar icon for Mobile Access, paired device counts, remote connection controls and Quit. Local network addresses appear first. Choose the network before creating a QR code. To change networks, turn Mobile Access off and pair again.
+
+Build the optional Mac integration with `OMUX_EMBEDDED=1 ./scripts/build-app.sh` using Go 1.27.5. In **Mobile Access**, enable access, leave the installed Tailscale toggle off and choose **Start Built-in Tailscale**. Sign in when prompted and select **Built-in Tailscale** in the network picker. The helper registers a separate private device named `omux-mac` and keeps its identity in `~/Library/Application Support/Omux/network`. Only Omux pairing and device listeners use it. Turning off Mobile Access or quitting Omux stops the helper. A separate Mac VPN remains under your control. Your remote phone still needs access to the same Tailscale network.
+
+On an ARM64 Android build with the optional helper, open **Omux → Account → Remote access → Connect built-in Tailscale**. Confirm, sign in to the same private network as the Mac and wait for Connected. Pair using the numeric Tailscale address in the Mac QR code. This registers `omux-phone` and keeps its identity in app storage excluded from backup. It carries Omux traffic without changing Android’s VPN. Use **Disconnect built-in Tailscale** to stop it. Leaving Omux for Omnix or signing out also stops it. Switching to the browser for sign-in keeps it running. Starting again can reuse the device identity. Remove the device in Tailscale to revoke it. Existing system VPNs and their indicators remain under your control.
+
+For the installed app option, **Connect Tailscale for remote Macs** is optional. Omux requests a connection from the configured Tailscale app only when trying a Tailscale address and no active VPN is detected. Opening Omnix or pairing over local Wi-Fi leaves the VPN alone. Android shows VPN status. Disconnect in Tailscale when finished.
+
+See the [Android helper build instructions](Android/README.md#optional-built-in-networking).
 
 ## Architecture
 
@@ -134,7 +163,7 @@ flowchart LR
 | [Security regressions](.github/workflows/security-regressions.yml) | Pull requests, pushes to `main`, or manual run | Account-isolation SQL tests and offline push delivery tests |
 | [Dependency review](.github/workflows/dependency-review.yml) | Pull requests | Blocks new dependencies with moderate or higher known vulnerabilities |
 | [CodeQL](.github/workflows/codeql.yml) | Pull requests to `main`, pushes to `main`, weekly, or manual run | Swift, Java/Kotlin, and JavaScript/TypeScript code scanning |
-| [Package preview release](.github/workflows/release.yml) | A pushed `v*` tag | Notarized Apple Silicon ZIP, signed macOS appcast, tested Windows x64 preview installer, checksums, and a link to the latest Omnix-App release |
+| [Package preview release](.github/workflows/release.yml) | A pushed `v*` tag | Notarized Apple Silicon ZIP, signed macOS appcast, Windows and Linux x64 installers, signed desktop update manifest, checksums, and a link to the latest Omnix-App release |
 
 For new, attested Omux Mac ZIPs, use `gh attestation verify <file> --repo Omnix-hq/omux`. For an older attestation, verify against its original signing repository and provenance; the repository transfer does not re-sign existing archives. Ad-hoc previews without attestations must be checked against their published checksums. Use the checksums published with the [Omnix-App release][omnix-mobile-latest] to verify its APK.
 
@@ -155,3 +184,9 @@ Thanks to everyone who has contributed a merged pull request to Omux.
 ## License and credits
 
 Omux is available under the [MIT License](LICENSE). The macOS terminal uses [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm).
+
+### v0.2.0 security and distribution
+
+Before pairing, sign in under **Account** with an existing Omnix email and verify the code. **Create an Omnix Account** opens the registration page. A desktop account alone does not authorize a phone. Keep access view-only unless you need to send input. With full control, keep Omux in front and approve each input or upload on the desktop. The desktop rejects remote overwrite requests and certain ambiguous inputs. Review even a single return key against the visible terminal because it can submit earlier text. A local approval cannot guarantee that an arbitrary script is safe.
+
+Standalone downloads use the in-app update mechanism. Managed builds use Microsoft Store or APT for updates. [Store and Debian packaging](Windows/README.md#managed-distribution)

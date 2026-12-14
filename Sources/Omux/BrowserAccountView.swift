@@ -8,6 +8,9 @@ struct BrowserAccountView: View {
     @Environment(\.dismiss) private var dismiss
     @ViewState private var projectURL = ""
     @ViewState private var publicKey = ""
+    @ViewState private var email = ""
+    @ViewState private var code = ""
+    @ViewState private var sent = false
     @ViewState private var copied = false
 
     private var usesOmnixAccount: Bool {
@@ -31,7 +34,7 @@ struct BrowserAccountView: View {
                 Text(usesOmnixAccount ? "Omnix account" : (account.project?.url.host ?? ""))
                     .font(.caption).foregroundStyle(.secondary)
                 if account.needsAuthorization {
-                    Button("Verify Account in Browser") { Task { await account.startSignIn() } }
+                    emailControls
                 } else if account.needsSessionSave {
                     Button("Save Sign-In Again", action: account.saveCurrentSession)
                 }
@@ -72,18 +75,35 @@ struct BrowserAccountView: View {
         }
     }
 
+    private var emailControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            TextField("Omnix email", text: $email)
+                .onChange(of: email) { sent = false; code = "" }
+            Button(sent ? "Resend Code" : "Send Sign-In Code") {
+                Task { sent = await account.emailSignIn(email.trimmingCharacters(in: .whitespaces), code: nil) }
+            }.disabled(!email.contains("@"))
+            if sent {
+                SecureField("Email verification code", text: $code)
+                Button("Verify and Sign In") {
+                    Task {
+                        if await account.emailSignIn(email.trimmingCharacters(in: .whitespaces), code: code) {
+                            sent = false
+                            code = ""
+                        }
+                    }
+                }.disabled(code.count < 6)
+            }
+            Link("Create an Omnix Account", destination: URL(string: "https://www.omni-x.co.in/register")!)
+        }
+    }
+
     private func browserSignInControls(_ project: SupabaseProject) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(usesOmnixAccount
                  ? "Use the same Omnix account on your Mac and phone to connect automatically."
                  : (project.url.host ?? ""))
                 .font(.caption).foregroundStyle(.secondary)
-            Button(usesOmnixAccount ? "Sign In with Omnix" : "Sign In with Google") {
-                Task { await account.startSignIn() }
-            }
-            .buttonStyle(.bordered)
-            Text("Continue with Google in your browser.")
-                .font(.caption).foregroundStyle(.secondary)
+            emailControls
             if account.canRetrySession {
                 Button("Check Saved Session Again") { Task { await account.restore() } }
             }
@@ -105,8 +125,7 @@ struct BrowserAccountView: View {
             } else {
                 DisclosureGroup("Configure Google Sign-In") { projectFields.padding(.top, 8) }
             }
-            Divider()
-            Button("Sign In Locally in Browser") { Task { await account.startLocalSignIn() } }
+
         }
     }
 

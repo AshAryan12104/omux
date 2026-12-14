@@ -43,6 +43,7 @@ final class BrowserAccount {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let sessionAccess: SessionAccess
     private static let projectKey = "SupabaseProject.v1"
+    private static let savedProjectKey = "AccountSavedProject.v1"
     private static let localApprovalKey = "LocalAccountApproved.v1"
     private static let connectionMessage = "Omnix is temporarily unavailable. Your sign-in is saved and Omux will retry."
 
@@ -82,11 +83,18 @@ final class BrowserAccount {
         canRetrySession = false
         do {
             guard let stored = try sessionAccess.read(project, allowInteraction) else {
+                // A silent lookup can hide a login item while Keychain is locked.
+                // This marker is only a retry hint. Never authorize from defaults.
+                if !allowInteraction, defaults.string(forKey: Self.savedProjectKey) == project.url.absoluteString {
+                    throw AccountKeychain.AccessError.authorizationRequired
+                }
+                defaults.removeObject(forKey: Self.savedProjectKey)
                 needsKeychainAccess = false
                 phase = .signedOut
                 return
             }
             needsKeychainAccess = false
+            defaults.set(project.url.absoluteString, forKey: Self.savedProjectKey)
             session = stored
             identity = stored.identity
             phase = .signedIn
@@ -170,6 +178,12 @@ final class BrowserAccount {
         return updated
     }
 
+    var refreshingSession: Bool { refreshing != nil }
+
+    func finishSessionRefresh() async {
+        if let refreshing { _ = try? await refreshing.value }
+    }
+
     func saveCurrentSession() {
         guard phase == .signedIn, needsSessionSave, let project, let session else { return }
         saveSession(session, project: project, allowInteraction: true)
@@ -178,11 +192,47 @@ final class BrowserAccount {
     private func saveSession(_ session: SupabaseAccountSession, project: SupabaseProject, allowInteraction: Bool) {
         do {
             try sessionAccess.write(project, session, allowInteraction)
+            defaults.set(project.url.absoluteString, forKey: Self.savedProjectKey)
             needsSessionSave = false
             message = nil
         } catch {
             needsSessionSave = true
             message = "Couldn’t save your updated sign-in. You can keep using this session and save it again from Account."
+        }
+    }
+
+    var permitsMobileAccess: Bool {
+        phase == .signedIn && !needsAuthorization && project?.url == SupabaseProject.omnix?.url &&
+            (session?.expiresAt ?? .distantPast) > Date()
+    }
+
+    func emailSignIn(_ email: String, code: String?) async -> Bool {
+        guard phase == .signedOut || needsAuthorization, let project else { return false }
+        let api = SupabaseAuthAPI(project: project)
+        let previous = phase
+        phase = .confirming
+        message = nil
+        do {
+            guard let code else {
+                try await api.sendEmailCode(email)
+                phase = previous
+                return true
+            }
+            let updated = try await api.verifyEmail(email, code: code)
+            guard phase == .confirming, self.project == project else { return false }
+            if identity?.id != updated.identity.id { avatar = nil }
+            session = updated
+            identity = updated.identity
+            needsAuthorization = false
+            needsKeychainAccess = false
+            saveSession(updated, project: project, allowInteraction: true)
+            phase = .signedIn
+            Task { await refreshAvatar() }
+            return true
+        } catch {
+            phase = previous
+            message = "Check the email or code and try again. New to Omnix? Create an account first."
+            return false
         }
     }
 
@@ -298,6 +348,7 @@ final class BrowserAccount {
         message = nil
         do {
             try AccountKeychain(project: project).remove()
+            defaults.removeObject(forKey: Self.savedProjectKey)
         } catch {
             phase = .signedIn
             message = error.localizedDescription

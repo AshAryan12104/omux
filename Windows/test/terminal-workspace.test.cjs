@@ -329,3 +329,13 @@ test('workspace IPC reports recovery, rejects other windows and frames, and pres
   window.emit('closed');
   assert.equal(handlers.size, 0);
 });
+
+test('workspace names and order survive a layout save', t => {
+  const folder = temporary(t);
+  const file = path.join(folder, 'workspace.json');
+  const layout = freshWorkspace(folder);
+  layout.tabs[0].name = '  Build\n  ';
+  layout.tabs.unshift({ ...freshWorkspace(folder).tabs[0], name: 'Design' });
+  saveWorkspace(file, layout);
+  assert.deepEqual(loadWorkspace(file).workspace.tabs.map(tab => tab.name), ['Design', 'Build']);
+});

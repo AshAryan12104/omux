@@ -17,6 +17,19 @@ app.setPath('userData', process.env.OMUX_USER_DATA_DIR || path.join(app.getPath(
 let window;
 let stopWorkspace;
 let quitting = false;
+let checkingQuit = false;
+if (app.isPackaged && !process.env.OMUX_USER_DATA_DIR) {
+  if (!app.requestSingleInstanceLock()) app.exit(0);
+  else {
+    if (!process.windowsStore) app.setAsDefaultProtocolClient('app.omux.desktop');
+    app.on('second-instance', (_event, argv) => {
+      const uri = argv.find(value => value.startsWith('app.omux.desktop://auth/callback/'));
+      if (uri) void stopWorkspace?.phone?.callback(uri);
+      if (window?.isMinimized()) window.restore();
+      window?.focus();
+    });
+  }
+}
 let failing = false;
 let startupTimer;
 
@@ -28,15 +41,42 @@ function failStartup(step, error) {
   if (failing) return;
   failing = true;
   clearTimeout(startupTimer);
-  const recovery = app.isPackaged ? 'Reinstall the Windows preview and try again.' : 'Run npm run build and npm start again.';
+  const recovery = app.isPackaged ? 'Reinstall the desktop preview and try again.' : 'Run npm run build and npm start again.';
   const message = `${step}: ${error.message || String(error)}\n\n${recovery}`;
   console.error(`[Omux startup] ${message}`);
   dialog.showErrorBox('Omux could not start', message);
   void quit(1);
 }
 
-async function quit(exitCode = 0) {
-  if (quitting) return;
+async function quit(exitCode = 0, installer, verify) {
+  if (quitting || checkingQuit) return;
+  if (!exitCode && stopWorkspace?.phone) {
+    checkingQuit = true;
+    try {
+      if ((installer || stopWorkspace.hasLive()) && !process.argv.includes('--verify-preview')) {
+        const choice = await dialog.showMessageBox(window, {
+          type: 'warning', message: installer ? 'Install the update and restart Omux?' : 'Quit Omux and stop your terminals?',
+          detail: 'This ends running scripts, idle coding agents and phone connections.',
+          buttons: ['Keep open', installer ? 'Install and restart' : 'Quit Omux'], defaultId: 0, cancelId: 0
+        });
+        if (choice.response !== 1) return;
+      }
+      await stopWorkspace.phone.finish();
+    } catch {
+      if (installer) throw Error('Could not save your session. Retry before installing.');
+      const choice = await dialog.showMessageBox(window, {message:'Unable to save sign-in. Quit anyway?',
+        buttons:['Cancel','Quit anyway'],defaultId:0,cancelId:0});
+      if (choice.response !== 1) return;
+    } finally { checkingQuit = false; }
+  }
+  if (installer) {
+    checkingQuit = true;
+    try {
+      await verify();
+      await require('./updates.cjs').launchInstaller(installer);
+    }
+    finally { checkingQuit = false; }
+  }
   quitting = true;
   if (stopWorkspace) {
     let timer;
@@ -96,14 +136,35 @@ async function openWindow() {
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.webContents.on('will-redirect', event => event.preventDefault());
   const preview = createLocalPreview({ window, session, WebContentsView });
-  stopWorkspace = attachWorkspace({ ipcMain, dialog, window, userData: app.getPath('userData'), preview });
+  let updates;
+  if(app.isPackaged && !process.windowsStore && !require('../package.json').managed && !process.env.OMUX_USER_DATA_DIR) {
+    const {Notification}=require('electron');
+    updates=require('./updates.cjs').updater({
+      folder:path.join(app.getPath('userData'),'updates'),version:app.getVersion(),
+      platform:process.platform,key:require('../package.json').updateKey,
+      install:(file,verify)=>quit(0,file,verify),
+      notify(version){
+        if(!Notification.isSupported())return;
+        const note=new Notification({title:'Omux '+version+' is available',body:'Open Omux to review the update.'});
+        note.on('click',()=>{window?.show();window?.focus();});
+        note.show();
+      }
+    });
+    void updates.run('check');
+    setInterval(()=>updates.run('check'),21600000).unref();
+  }
+  stopWorkspace = attachWorkspace({ updates, ipcMain, dialog, window, userData: app.getPath('userData'), preview,
+    phoneHost: ['win32','linux'].includes(process.platform) ? require('./phone-host.cjs').phoneHost : undefined });
+  window.on('close', event => {
+    if (!quitting && stopWorkspace?.phone) { event.preventDefault(); void quit(); }
+  });
   window.webContents.on('preload-error', (_event, _file, error) => failStartup('Load preload', error));
   window.webContents.on('render-process-gone', (_event, details) => failStartup('Run renderer', new Error(details.reason)));
   window.on('closed', () => { window = null; });
   await window.loadURL(APP_URL);
   if (!failing && window && !window.isDestroyed()) {
     try {
-      assertDesktopReady(await window.webContents.executeJavaScript(READINESS_SCRIPT), process.versions.electron);
+      assertDesktopReady(await window.webContents.executeJavaScript(READINESS_SCRIPT), process.versions.electron, process.platform);
     } catch (error) {
       failStartup('Verify desktop contents', error);
       return;

@@ -3,26 +3,66 @@ const { APP_URL } = require('./assets.cjs');
 const { freshWorkspace, loadWorkspace, saveWorkspace } = require('./workspace.cjs');
 const { isDirectory, terminalSessions } = require('./terminal.cjs');
 
-function attachWorkspace({ ipcMain, dialog, window, userData, preview }) {
+function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost, updates }) {
   const owner = window.webContents;
   const terminals = terminalSessions(owner);
   const file = path.join(userData, 'workspace-v1.json');
   let { workspace, recovery } = loadWorkspace(file);
+  const phone = phoneHost?.({ window, dialog, userData, terminals, folder: id => terminals.directory(id) ?? workspace.folder ?? require('node:os').homedir() });
+  stop.phone = phone;
+  stop.hasLive = terminals.hasLive;
   let choosingFolder = false;
   let stopping = false;
   function stop() {
     stopping = true;
+    phone?.stop();
     return terminals.closeAll();
   }
 
+  const permitted = new Set(workspace.tabs.map(tab => tab.folder).filter(Boolean));
+  function checked(folder) {
+    if (folder && !permitted.has(folder)) throw Error('Select this folder in the workspace picker.');
+    return folder || workspace.folder;
+  }
   const handlers = {
+    'workspace:choose': async () => {
+      if (choosingFolder || stopping) return null;
+      choosingFolder = true;
+      try {
+        const { canceled,filePaths } = await dialog.showOpenDialog(window,{
+          title:'Add project or worktree',properties:['openDirectory']
+        });
+        if(canceled || stopping || !isDirectory(filePaths[0])) return null;
+        permitted.add(filePaths[0]);
+        return filePaths[0];
+      } finally { choosingFolder=false; }
+    },
+    'updates:action': (op, arg) => { if (!stopping) return updates?.run(op,arg); },
+    'phone:action': (op, arg) => { if (!stopping) return phone?.action(op, arg); },
     'preview:open': address => { if (!stopping) preview.open(address); },
     'preview:reload': () => { if (!stopping) preview.reload(); },
     'preview:close': () => preview.close(),
     'preview:bounds': rect => { if (!stopping) preview.setBounds(rect); },
+    'workspace:copy': text => {
+      if (typeof text === 'string' && text.length <= 16000000) require('electron').clipboard.writeText(text);
+    },
+    'workspace:branch': async location => {
+      const folder = checked(location) ?? require('node:os').homedir();
+      const run = require('node:util').promisify(require('node:child_process').execFile);
+      try {
+        const { stdout } = await run('git', ['-C', folder, 'rev-parse', '--abbrev-ref', 'HEAD'],
+          { timeout: 2500, windowsHide: true, maxBuffer: 4096 });
+        const git = await run('git', ['-C', folder, 'rev-parse', '--path-format=absolute', '--git-common-dir'],
+          { timeout: 2500, windowsHide: true, maxBuffer: 4096 });
+        const common = git.stdout.trim();
+        const repo = path.basename(common) === '.git' ? path.basename(path.dirname(common)) : path.basename(common, '.git');
+        return { folder, repo, branch: stdout.trim() === 'HEAD' ? 'Detached HEAD' : stdout.trim() };
+      } catch { return { folder, branch: '' }; }
+    },
     'workspace:read': () => recovery ? { ...workspace, recovery } : workspace,
     'workspace:save': data => {
       if (data?.folder !== workspace.folder) return;
+      for (const tab of data.tabs) checked(tab.folder);
       workspace = saveWorkspace(file, data);
     },
     'workspace:open': async () => {
@@ -45,6 +85,7 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview }) {
           if (choice.response !== 1 || stopping || owner.isDestroyed()) return null;
         }
         const next = saveWorkspace(file, freshWorkspace(folder));
+        phone?.reset();
         terminals.closeAll();
         workspace = next;
         recovery = null;
@@ -56,7 +97,7 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview }) {
     'terminal:wsl-profiles': () => stopping ? [] : terminals.wslProfiles(),
     'terminal:start': request => {
       if (stopping) throw new Error('The workspace is closing.');
-      return terminals.start(request, workspace.folder);
+      return terminals.start(request, checked(request?.folder));
     },
     'terminal:write': (id, value) => terminals.write(id, value),
     'terminal:resize': (id, cols, rows) => terminals.resize(id, cols, rows),
