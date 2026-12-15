@@ -18,6 +18,31 @@ let window;
 let stopWorkspace;
 let quitting = false;
 let checkingQuit = false;
+let sessionTray;
+function keepSessions() {
+  // Keep PTYs and scrollback in their original owner. No extra shell-control port.
+  try {
+    const { Tray, Menu } = require('electron');
+    const restore = () => {
+      if (!window || window.isDestroyed()) return;
+      if (window.isMinimized()) window.restore();
+      window.show();
+      window.focus();
+    };
+    if (!sessionTray) {
+      sessionTray = new Tray(path.join(__dirname,'omux-icon.png'));
+      sessionTray.setToolTip('Omux · Sessions running');
+      sessionTray.setContextMenu(Menu.buildFromTemplate([
+        {label:'Open Omux',click:restore},
+        {label:'End sessions and quit…',click:()=>void quit()}
+      ]));
+      sessionTray.on('click',restore);
+    }
+    // Some Linux desktops have no tray. Keep a taskbar entry there.
+    if (process.platform === 'win32') window.hide();
+    else window.minimize();
+  } catch { window.minimize(); }
+}
 if (app.isPackaged && !process.env.OMUX_USER_DATA_DIR) {
   if (!app.requestSingleInstanceLock()) app.exit(0);
   else {
@@ -26,6 +51,7 @@ if (app.isPackaged && !process.env.OMUX_USER_DATA_DIR) {
       const uri = argv.find(value => value.startsWith('app.omux.desktop://auth/callback/'));
       if (uri) void stopWorkspace?.phone?.callback(uri);
       if (window?.isMinimized()) window.restore();
+      if (window && !window.isVisible()) window.show();
       window?.focus();
     });
   }
@@ -50,16 +76,28 @@ function failStartup(step, error) {
 
 async function quit(exitCode = 0, installer, verify) {
   if (quitting || checkingQuit) return;
+  // A quit during startup, before the pane list arrives, must not destroy
+  // sessions left by the previous desktop process.
+  let detach = !!stopWorkspace?.canDetach && !installer && !process.argv?.includes('--verify-preview');
   if (!exitCode && stopWorkspace?.phone) {
     checkingQuit = true;
     try {
       if ((installer || stopWorkspace.hasLive()) && !process.argv.includes('--verify-preview')) {
         const choice = await dialog.showMessageBox(window, {
-          type: 'warning', message: installer ? 'Install the update and restart Omux?' : 'Quit Omux and stop your terminals?',
-          detail: 'This ends running scripts, idle coding agents and phone connections.',
-          buttons: ['Keep open', installer ? 'Install and restart' : 'Quit Omux'], defaultId: 0, cancelId: 0
+          type: 'warning', message: installer ? 'Install the update and restart Omux?' : 'What should happen to running terminals?',
+          detail: installer ? 'This ends running scripts, idle coding agents and phone connections.' :
+            stopWorkspace.canDetach ? 'Choose Quit and keep sessions to leave shells and coding agents running locally. Phone access stops. Reopen Omux to reconnect.' : 'Keep sessions running retains scripts, agents and phone access in the background. Reopen Omux to resume. Ending sessions stops them all.',
+          buttons: installer ? ['Keep open','Install and restart'] : ['Cancel','End sessions and quit',stopWorkspace.canDetach ? 'Quit and keep sessions' : 'Keep sessions running'], defaultId: 0, cancelId: 0
         });
-        if (choice.response !== 1) return;
+        if (!installer && choice.response === 2) {
+          if (stopWorkspace.canDetach) detach = true;
+          else {
+            await stopWorkspace.phone.finish();
+            keepSessions();
+            return;
+          }
+        } else if (choice.response === 1) detach = false;
+        else return;
       }
       await stopWorkspace.phone.finish();
     } catch {
@@ -78,18 +116,19 @@ async function quit(exitCode = 0, installer, verify) {
     finally { checkingQuit = false; }
   }
   quitting = true;
+  sessionTray?.destroy();
   if (stopWorkspace) {
     let timer;
     try {
       await Promise.race([
-        stopWorkspace(),
+        stopWorkspace(detach),
         new Promise((_, reject) => {
           timer = setTimeout(() => reject(new Error('Terminals did not exit within 10 seconds.')), 10_000);
         })
       ]);
       // Let pending native exit callbacks run before Electron tears down Node.
       await nextTurn();
-      console.log('[Omux shutdown] All terminals closed.');
+      console.log(detach ? '[Omux shutdown] Sessions detached.' : '[Omux shutdown] All terminals closed.');
     } catch (error) {
       console.error('[Omux shutdown]', error);
       exitCode = 1;
@@ -122,6 +161,10 @@ async function openWindow() {
 
   window = new BrowserWindow({
     title: 'Omux', width: 1120, height: 760, minWidth: 700, minHeight: 480,
+    ...(process.platform === 'win32' ? {
+      titleBarStyle: 'hidden',
+      titleBarOverlay: { color: '#232323', symbolColor: '#eeeeee', height: 40 }
+    } : {}),
     backgroundColor: '#111318', show: false, autoHideMenuBar: true,
     icon: path.join(__dirname, 'omux-icon.png'),
     webPreferences: {
@@ -153,7 +196,11 @@ async function openWindow() {
     void updates.run('check');
     setInterval(()=>updates.run('check'),21600000).unref();
   }
-  stopWorkspace = attachWorkspace({ updates, ipcMain, dialog, window, userData: app.getPath('userData'), preview,
+  stopWorkspace = attachWorkspace({
+    sessionRuntime: app.isPackaged && ['win32','linux'].includes(process.platform) ? {
+      node:path.join(process.resourcesPath,process.platform==='win32'?'omux-node.exe':'omux-node'),
+      safeStorage:require('electron').safeStorage
+    } : undefined, updates, ipcMain, dialog, window, userData: app.getPath('userData'), preview,
     phoneHost: ['win32','linux'].includes(process.platform) ? require('./phone-host.cjs').phoneHost : undefined });
   window.on('close', event => {
     if (!quitting && stopWorkspace?.phone) { event.preventDefault(); void quit(); }

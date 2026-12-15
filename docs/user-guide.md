@@ -50,7 +50,7 @@ Right-click a workspace and choose **Rename Workspace…** to give it a recogniz
 | Toggle the Files panel | ⇧⌘E |
 | Save the active file | ⌘S |
 
-Select a workspace in the Windows sidebar to switch to it. The active row is blue. Click **+** to open a new workspace and shell in the current folder, or use the adjacent menu to open a different folder. The arrows navigate your workspace history, and the bell shows terminal alerts.
+The Mac sidebar shows a bell and alert text beside a workspace that needs attention. Select the workspace or click inside its terminal to mark it read. Open Notifications to revisit the alert. Select a workspace in the Windows sidebar to switch to it. The active row is blue. Click **+** to open a new workspace and shell in the current folder, or use the adjacent menu to open a different folder. The arrows navigate your workspace history, and the bell shows terminal alerts.
 
 The macOS menu bar includes terminal alerts under **Notifications**, workspace navigation under **History**, and a keyboard shortcut reference under **Help**.
 Hold **⌘** on its own to reveal shortcut hints on the title bar and Windows sidebar. Release it to hide them.
@@ -109,9 +109,9 @@ Use `omuxctl browser list` to find tab IDs. Local web apps can be tested with th
 
 ## Browser sign-in
 
-For a local session, open **Account** and select **Sign In Locally in Browser**. Your default browser opens the approval page. Omux remembers your approval when you reopen the app. Choose **Sign Out** to end the local session.
+When signed out, click the account icon in the Mac toolbar. Omux opens a temporary sign-in page in your default browser on this Mac at `127.0.0.1`. Choose **Continue with Google** and allow the browser to open Omux, or enter your existing Omnix email and verification code. Omux saves the session in Keychain and brings the desktop window forward. The sign-in attempt expires in ten minutes. If you close the tab, open Account, cancel the pending sign-in and start again.
 
-Open **Account** in the Omux toolbar and select **Sign In with Omnix**. Finish with Google in your default browser and allow it to reopen Omux. Omux exchanges the authorization code with Supabase and stores the account session in macOS Keychain.
+**Create an account** opens registration in another tab. Return to the sign-in page after registration. Google requires the Supabase redirect allowlist entry `app.omux.desktop://auth/callback/*`. If the browser lands on the website, use the email-code option and check this setting.
 
 The Omnix project is included in the app. If you use a custom Supabase project on the Mac, enable Google sign-in and register the redirect under **Supabase Project Settings**. [Google sign-in setup](https://supabase.com/docs/guides/auth/social-sign-in/auth-google) · [Redirect URLs](https://supabase.com/docs/guides/auth/redirect-urls)
 

@@ -107,15 +107,36 @@ final class WorkspaceServices {
         }
         if !receipts.isEmpty { saveReceipts() }
         mobileAccess.accountPermitsAccess = { [weak self] in self?.account.permitsMobileAccess == true }
-        mobileAccess.approveMobileWrite = { detail in
-            guard NSApp.isActive else { return false }
+        mobileAccess.approveMobileWrite = { [weak self] detail in
+            guard let self, self.mobileAccess.isAvailable, NSApp.modalWindow == nil else { return false }
             let alert = NSAlert()
             alert.alertStyle = .warning
             alert.messageText = "Allow this phone action once?"
             alert.informativeText = detail + "\nCheck the terminal and any pending input. This can run code as you."
             alert.addButton(withTitle: "Deny").keyEquivalent = "\r"
             alert.addButton(withTitle: "Allow once").keyEquivalent = ""
-            return alert.runModal() == .alertSecondButtonReturn
+            let deadline = ContinuousClock.now.advanced(by: .seconds(90))
+            alert.window.level = .floating
+            alert.window.collectionBehavior.insert(.moveToActiveSpace)
+            let attention = NSApp.isActive ? nil : NSApp.requestUserAttention(.criticalRequest)
+            if attention != nil {
+                NSApp.activate()
+                alert.window.orderFrontRegardless()
+            }
+            let timeout = Timer(timeInterval: 0.5, repeats: true) { _ in
+                MainActor.assumeIsolated {
+                    if NSApp.modalWindow === alert.window,
+                       ContinuousClock.now >= deadline || !self.mobileAccess.isAvailable {
+                        NSApp.abortModal()
+                    }
+                }
+            }
+            RunLoop.main.add(timeout, forMode: .modalPanel)
+            defer {
+                timeout.invalidate()
+                if let attention { NSApp.cancelUserAttentionRequest(attention) }
+            }
+            return alert.runModal() == .alertSecondButtonReturn && ContinuousClock.now < deadline
         }
         mobileAccess.onFileReceived = { [weak self] file, temporary in
             self?.record(file, temporary: temporary)
@@ -165,6 +186,15 @@ final class AppModel {
     var deviceSharing: DesktopDeviceSharing { services.deviceSharing }
     var account: BrowserAccount { services.account }
     var showsAccount = false
+
+    func openAccount(chooseAccount: Bool = false) {
+        if (account.phase == .signedOut || account.needsAuthorization),
+           !account.needsKeychainAccess, account.project != nil {
+            Task { await account.startSignIn(chooseAccount: chooseAccount) }
+        }
+        showsAccount = true
+    }
+
     var showsMobileAccess = false
     private(set) var workspaces: [Workspace] = []
     private(set) var closedTerminals: [SavedTerminal] = []
@@ -196,6 +226,7 @@ final class AppModel {
     var error: String?
     var fileCreation: FileCreation?
     var gitDiff: GitDiffRequest?
+    var issueSource: IssueSource?
     var showsOmnixTaskHandoff = false
     var workspaceForPullRequest: Workspace?
     private var previousFocus: [FocusTarget] = []
@@ -458,7 +489,7 @@ final class AppModel {
     }
 
     func showGitDiff(for file: URL? = nil) {
-        gitDiff = GitDiffRequest(folder: active.folder, file: file)
+        gitDiff = GitDiffRequest(folder: active.folder, workspaceID: active.id, file: file)
     }
 
     func lookUpPullRequest(in workspace: Workspace) {
@@ -493,7 +524,15 @@ final class AppModel {
         recordFocusChange(from: previous)
     }
 
+    private var openingHistory = false
+
+    private func acknowledgeWorkspace(_ workspace: Workspace) {
+        guard !openingHistory else { return }
+        terminalAlerts.removeAll { $0.workspaceID == workspace.id }
+    }
+
     private func activate(_ workspace: Workspace) {
+        acknowledgeWorkspace(workspace)
         selectedWorkspaceID = workspace.id
         collapsedGroups.remove(workspace.group)
         if isPrimary { services.preferences.set(workspace.folder.path, forKey: Self.folderKey) }
@@ -547,6 +586,9 @@ final class AppModel {
         guard canOpenAlert(alert) else { return }
         terminalAlerts.removeAll { $0.eventID == alert.eventID }
         showsNotifications = false
+        // Inspecting an older history entry must not consume a newer alert.
+        openingHistory = true
+        defer { openingHistory = false }
         focusTerminal(id: alert.id, workspaceID: alert.workspaceID)
     }
 
@@ -602,6 +644,7 @@ final class AppModel {
     }
 
     func focus(_ pane: Pane, in workspace: Workspace, requestResponder: Bool = false) {
+        if active.id == workspace.id { acknowledgeWorkspace(workspace) }
         let previous = focusTarget
         if workspace.zoomedPaneID != pane.id { workspace.zoomedPaneID = nil }
         if workspace.focusedPaneID != pane.id { workspace.focusedPaneID = pane.id }
@@ -610,6 +653,7 @@ final class AppModel {
     }
 
     func select(_ tab: Surface, in pane: Pane, workspace: Workspace) {
+        if active.id == workspace.id { acknowledgeWorkspace(workspace) }
         if workspace.tmuxMirror != nil { workspace.toggleTmuxMirror() }
         let previous = focusTarget
         pane.selectedID = tab.id
@@ -1025,6 +1069,9 @@ final class AppModel {
                 return LocalCommandReply(error: "Provide a running terminal and a valid status.")
             }
             terminal.reportActivity(TerminalActivity(rawValue: value))
+            if ["blocked", "error"].contains(value), let info = sessions.sessions.first(where: { $0.id == id }) {
+                postTerminalAlert(id: id, workspaceID: info.workspaceID, title: "Terminal needs attention: " + value)
+            }
         case .agentHook:
             guard let id = command.id, let event = command.agentEvent,
                   event.provider.accepts(sessionID: event.sessionID),

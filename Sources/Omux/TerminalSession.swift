@@ -107,6 +107,11 @@ final class ShellView: LocalProcessTerminalView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if window != nil {
+            let enabled = UserDefaults.standard.bool(forKey: "OmuxMetalRenderer")
+            do { try setUseMetal(enabled) }
+            catch { NSLog("Omux: Metal unavailable, using standard terminal rendering.") }
+        }
         if acceptsLocalAttachments {
             registerForDraggedTypes(TerminalAttachments.dragTypes)
         }

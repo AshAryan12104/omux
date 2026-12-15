@@ -27,3 +27,60 @@ function reviewText(req, session) {
   return 'Terminal '+session.id+'\nFolder '+JSON.stringify(session.directory)+'\nAction '+req.operation+'\n'+JSON.stringify(text);
 }
 module.exports={reviewText};
+
+// One authenticated pairing per desktop worker. Never persist grants.
+function timedAccess(now=Date.now, ticks=()=>performance.now()) {
+  let grant;
+  function active() {
+    if (grant && (now() >= grant.until || ticks() >= grant.deadline)) grant=null;
+    return grant;
+  }
+  return {
+    start(minutes) {
+      if (![15,60,480].includes(minutes)) throw Error('Invalid duration');
+      const ms=minutes*60000;
+      grant={id:require('node:crypto').randomUUID(),until:now()+ms,deadline:ticks()+ms};
+    },
+    end(){grant=null;},
+    active,
+    permits(req,session) {
+      return req.operation==='input' && !!req.trustedSession && req.trustedSession===active()?.id &&
+        !req.attentionID && !session.attentionID && !session.requiresMacReview &&
+        !session.codexAction && session.activity!=='blocked';
+    }
+  };
+}
+module.exports.timedAccess=timedAccess;
+
+// One pending decision per host. A disconnected caller cannot consume a later approval.
+function approvalGate(window, dialog, timeout = 90000) {
+  let pending;
+  function cancel(connection) {
+    if (pending && (connection === undefined || pending.connection === connection)) pending.controller.abort();
+  }
+  async function ask(connection, detail) {
+    if (pending || window.isDestroyed()) return false;
+    const controller = new AbortController();
+    pending = {connection, controller};
+    const deadline = performance.now() + timeout;
+    const timer = setTimeout(() => controller.abort(), timeout);
+    try {
+      if (window.isMinimized()) window.restore();
+      if (!window.isVisible()) window.show();
+      if (!window.isFocused()) window.flashFrame(true);
+      const choice = await dialog.showMessageBox(window, {
+        type:'warning', message:'Allow this phone action once?',
+        detail:detail+'\nCheck the active prompt and pending input. This can run code as you.',
+        buttons:['Deny','Allow once'], defaultId:0, cancelId:0, signal:controller.signal
+      });
+      return choice.response === 1 && !controller.signal.aborted && performance.now() < deadline;
+    } catch { return false; }
+    finally {
+      clearTimeout(timer);
+      pending = null;
+      if (!window.isDestroyed()) window.flashFrame(false);
+    }
+  }
+  return {ask,cancel};
+}
+module.exports.approvalGate = approvalGate;

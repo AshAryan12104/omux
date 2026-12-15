@@ -23,7 +23,7 @@ struct ToolButton: View {
     let icon: String
     let title: String
     var accessibilityTitle: String? = nil
-    var foreground = Palette.muted
+    var foreground = Palette.text
     var shortcutHint: String? = nil
     var avatar: CGImage? = nil
     var action: () -> Void
@@ -43,7 +43,7 @@ struct ToolButton: View {
                 }
             }
                 .offset(y: shortcutHint == nil ? 0 : -5)
-                .frame(width: 28, height: 27)
+                .frame(width: 32, height: 30)
                 .overlay(alignment: .bottom) {
                     if let shortcutHint { ShortcutBadge(keys: shortcutHint) }
                 }
@@ -179,7 +179,7 @@ struct WorkspaceView: View {
         .toolbar {
             ToolbarItem(placement: .navigation) { workspaceControls }
             ToolbarItem(placement: .primaryAction) {
-                HStack(spacing: 3) {
+                HStack(spacing: 7) {
                     if workspace.connection?.tmuxSessionName != nil {
                         ToolButton(icon: workspace.tmuxMirror == nil ? "rectangle.split.2x2" : "terminal",
                                    title: workspace.tmuxMirror == nil ? "Mirror tmux Panes" : "Show Standard Terminal") {
@@ -195,6 +195,11 @@ struct WorkspaceView: View {
                 }
             }
         }
+        .onChange(of: model.account.phase) { previous, current in
+            if current == .signedIn, previous == .waitingForBrowser || previous == .confirming {
+                windows.raiseActiveWindow()
+            }
+        }
         .sheet(isPresented: $model.showsAccount) {
             BrowserAccountView(account: model.account)
         }
@@ -205,7 +210,10 @@ struct WorkspaceView: View {
             CreateFileView(model: model, request: request)
         }
         .sheet(item: $model.gitDiff) { request in
-            GitDiffView(request: request)
+            GitDiffView(request: request, terminal: model.activeTerminal, model: model)
+        }
+        .sheet(item: $model.issueSource) { source in
+            IssueListView(model: model, source: source)
         }
         .sheet(isPresented: $model.showsOmnixTaskHandoff) {
             OmnixTaskHandoffView(model: model, folder: model.active.folder)
@@ -295,7 +303,7 @@ struct WorkspaceView: View {
             }
             let notificationTitle = model.terminalAlerts.isEmpty
                 ? "Notifications" : "Notifications · \(model.terminalAlerts.count) unread"
-            ToolButton(icon: model.terminalAlerts.isEmpty && !updates.updateAvailable ? "bell" : "bell.badge",
+            ToolButton(icon: updates.updateAvailable ? "bell.badge" : "bell",
                        title: shortcuts.title(notificationTitle, for: .notifications),
                        shortcutHint: shortcuts.label(for: .notifications).flatMap { shortcutHint($0) }) {
                 model.showsNotifications.toggle()
@@ -382,6 +390,19 @@ struct WorkspaceView: View {
             }
             .padding(.horizontal, 12)
             .frame(height: 36)
+            HStack(spacing: 6) {
+                Button("GitHub") { model.issueSource = .github }
+                    .help("Browse repository issues")
+                Button("Changes") { model.showGitDiff() }
+                    .help("Review code, commit and open a pull request")
+            }
+            .buttonStyle(.bordered)
+            .padding(.bottom, 8)
+            Button { model.issueSource = .omnix } label: {
+                Label("Omnix", systemImage: "checklist").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered).padding(.horizontal, 10).padding(.bottom, 8)
+            .help("Browse tasks, decisions and initiatives")
             if showsSidebarSearch {
                 TextField("Filter workspaces", text: $sidebarSearch)
                     .padding(.horizontal, 10).padding(.bottom, 8)
@@ -434,6 +455,10 @@ struct WorkspaceView: View {
 
     private func workspaceGroupButton(_ group: String) -> some View {
         let collapsed = model.collapsedGroups.contains(group)
+        let unread = collapsed && model.workspaces.contains { workspace in
+            !workspace.isPinned && workspace.group == group &&
+                model.terminalAlerts.contains { $0.workspaceID == workspace.id }
+        }
         return Button {
             if collapsed { model.collapsedGroups.remove(group) }
             else { model.collapsedGroups.insert(group) }
@@ -442,6 +467,7 @@ struct WorkspaceView: View {
                 Image(systemName: collapsed ? "chevron.right" : "chevron.down")
                     .font(.system(size: 9, weight: .semibold))
                 Text(group).lineLimit(1)
+                if unread { Image(systemName: "bell.fill").foregroundStyle(.yellow) }
                 if model.pinnedGroups.contains(group) {
                     Image(systemName: "pin").accessibilityLabel("Pinned")
                 }
@@ -455,7 +481,7 @@ struct WorkspaceView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(group)
-        .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
+        .accessibilityValue(unread ? "Collapsed, unread alerts" : collapsed ? "Collapsed" : "Expanded")
         .contextMenu {
             let pinned = model.pinnedGroups.contains(group)
             Button(pinned ? "Unpin Group" : "Pin Group") {
@@ -467,6 +493,7 @@ struct WorkspaceView: View {
 
     private func windowRow(_ workspace: Workspace, shortcutNumber: Int?) -> some View {
         let active = workspace.id == model.selectedWorkspaceID
+        let unread = model.terminalAlerts.filter { $0.workspaceID == workspace.id }
         let statuses = workspace.tree.panes.flatMap(\.tabs).compactMap { tab -> String? in
             guard case .terminal(let terminal) = tab.content else { return nil }
             if !terminal.isRunning { return "Exited" }
@@ -478,15 +505,21 @@ struct WorkspaceView: View {
                 model.select(workspace)
             } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: workspace.isPinned ? "pin.fill" : "macwindow")
+                    Image(systemName: !unread.isEmpty ? "bell.fill" : workspace.isPinned ? "pin.fill" : "macwindow")
                         .frame(width: 15)
-                        .foregroundStyle(active ? .white : Palette.muted)
+                        .foregroundStyle(unread.isEmpty ? (active ? Color.white : Palette.muted) : Color.yellow)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(workspace.title)
                             .font(.system(size: 12, weight: active ? .semibold : .medium))
                             .foregroundStyle(active ? .white : Palette.text)
                             .lineLimit(1)
+                        if let latest = unread.first {
+                            Text(unread.count == 1 ? latest.title : "\(unread.count) alerts · \(latest.title)")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(active ? Color.white : Color.yellow)
+                                .lineLimit(2)
+                        }
                         if !compactSidebar, !workspace.note.isEmpty {
                             Text(workspace.note)
                                 .font(.system(size: 11))
@@ -542,7 +575,7 @@ struct WorkspaceView: View {
             .buttonStyle(SidebarRowStyle(selected: false, hoverBackground: active ? .white.opacity(0.12) : Palette.chrome))
             .help(workspace.sidebarFolder.path)
             .accessibilityAddTraits(active ? [.isSelected] : [])
-            .accessibilityValue(workspace.isPinned ? "Pinned" : "")
+            .accessibilityValue(unread.isEmpty ? (workspace.isPinned ? "Pinned" : "") : "\(unread.count) unread alerts")
             if model.showsShortcutHints, let shortcutNumber {
                 ShortcutBadge(keys: "⌘\(shortcutNumber)")
                     .frame(width: 28)

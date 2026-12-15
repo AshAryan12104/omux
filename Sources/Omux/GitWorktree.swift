@@ -10,6 +10,9 @@ enum GitWorktree {
         let reviewDecision: String?
         let reviewRequests: [Reviewer]?
         let statusCheckRollup: [Check]?
+        struct Review: Codable, Sendable { let body: String? }
+        var reviews: [Review]? = nil
+        var comments: [Review]? = nil
 
         struct Reviewer: Codable, Sendable {
             let login: String?
@@ -133,7 +136,7 @@ enum GitWorktree {
         process.executableURL = URL(fileURLWithPath: executable)
         process.currentDirectoryURL = folder
         process.arguments = ["pr", "view", "--json",
-                             "number,state,url,title,isDraft,reviewDecision,reviewRequests,statusCheckRollup"]
+                             "number,state,url,title,isDraft,reviewDecision,reviewRequests,statusCheckRollup,reviews,comments"]
         process.environment = ProcessInfo.processInfo.environment.merging(["GH_PROMPT_DISABLED": "1"]) { _, new in new }
         process.standardInput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
@@ -158,6 +161,13 @@ enum GitWorktree {
         return pull
     }
 
+    private static func parentFolder(of folder: URL) -> URL? {
+        let path = folder.path
+        let parent = (path as NSString).deletingLastPathComponent
+        guard !parent.isEmpty, parent.utf8.count < path.utf8.count else { return nil }
+        return URL(fileURLWithPath: parent, isDirectory: true)
+    }
+
     static func repositoryName(in folder: URL) -> String? {
         var root = folder.standardizedFileURL
         while root.path != "/" {
@@ -173,7 +183,8 @@ enum GitWorktree {
                 }
                 return root.lastPathComponent
             }
-            root.deleteLastPathComponent()
+            guard let parent = parentFolder(of: root) else { break }
+            root = parent
         }
         return nil
     }
@@ -200,8 +211,7 @@ enum GitWorktree {
                 }
                 return nil
             }
-            let parent = directory.deletingLastPathComponent()
-            guard parent.path != directory.path, !parent.path.isEmpty else { return nil }
+            guard let parent = parentFolder(of: directory) else { return nil }
             directory = parent
         }
     }

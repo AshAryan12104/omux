@@ -130,6 +130,13 @@
           new Option('Built-in Tailscale','embedded'));
       }
       el('phone-status').textContent = state.status || 'Connect your phone to this PC.';
+      el('trust-panel').hidden = !state.paired || state.viewOnly;
+      el('trust-time').disabled = !!state.trustedUntil;
+      el('trust-toggle').textContent = state.trustedUntil ? 'End trust now' : 'Start Trusted Session';
+      if (state.trustedUntil) {
+        el('phone-status').textContent='Trusted Session until '+new Date(state.trustedUntil).toLocaleTimeString();
+        el('mobile').textContent='Phone trusted';
+      }
       el('configure').hidden = state.active;
       el('pair-stop').hidden = !state.active;
       el('network-login').hidden = !state.login;
@@ -170,6 +177,7 @@
     };
   }
   action('pair-start',()=> 'start',()=>({address:el('network').value,mode:el('access').value}));
+  action('trust-toggle',()=>previous.trustedUntil?'endTrust':'trust',()=>Number(el('trust-time').value));
   action('pair-stop',()=> 'stop');
   action('network-login',()=> 'networkLogin');
   action('share',()=>previous.preview?'unshare':'share',()=>Number(el('port').value));

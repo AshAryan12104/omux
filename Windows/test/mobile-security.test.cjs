@@ -37,3 +37,28 @@ test('email sign-in never provisions a new account and only accepts a verified s
   assert.equal(auth.state().name,'user@example.org');
   assert.equal(auth.authorized(),true);
 });
+
+test('trusted input expires on either clock and never implicitly approves a sensitive action',()=>{
+  let wall=0, mono=0;
+  const trust=require('../src/mobile-review.cjs').timedAccess(()=>wall,()=>mono);
+  assert.throws(()=>trust.start(0));
+  for(const minutes of [15,60,480]){
+    trust.start(minutes);
+    const req={operation:'input',trustedSession:trust.active().id};
+    assert.equal(trust.permits(req,{}),true);
+    for(const operation of ['attachmentStart','pasteReceived','commandPermission','reply'])
+      assert.equal(trust.permits({...req,operation},{}),false);
+    for(const session of [{attentionID:'id'},{activity:'blocked'},{requiresMacReview:true},{codexAction:'auth'}])
+      assert.equal(trust.permits(req,session),false);
+    assert.equal(trust.permits({operation:'input'},{}),false);
+    mono+=minutes*60000;
+    assert.equal(trust.permits(req,{}),false);
+    trust.start(minutes);
+    assert.equal(trust.permits(req,{}),false);
+    wall+=minutes*60000;
+    assert.equal(trust.active(),null);
+    trust.start(minutes);
+    trust.end();
+    assert.equal(trust.active(),null);
+  }
+});

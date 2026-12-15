@@ -25,7 +25,70 @@ public final class RemoteSessionHost {
 
     @ObservationIgnored public var accountPermitsAccess: (@MainActor () -> Bool)?
     @ObservationIgnored public var approveMobileWrite: (@MainActor (String) -> Bool)?
+    private struct Proposal {
+        let sender: UUID
+        let text: String
+    }
+
+    public func proposal(_ workspace: UUID, forPR: Bool) -> String? {
+        guard let item = reviews[workspace]?["Changes"], item.expiry > .now,
+              let proposal = item.proposals[forPR], routes[proposal.sender] != nil else { return nil }
+        return proposal.text
+    }
+
+    private struct SharedReview {
+        var proposals: [Bool: Proposal] = [:]
+        let id = UUID()
+        let rows: [[String]]
+        let audience: Set<UUID>
+        let expiry = ContinuousClock.now.advanced(by: .seconds(600))
+    }
+    private var reviews: [UUID: [String: SharedReview]] = [:]
+
+    public func hasReview(_ workspace: UUID, kind: String) -> Bool {
+        reviews[workspace]?[kind] != nil
+    }
+
+    public func clearReview(_ workspace: UUID, kind: String) {
+        reviews[workspace]?[kind] = nil
+    }
+
+    public func shareReview(_ workspace: UUID, kind: String, rows: [[String]]) -> Bool {
+        let audience = Set(devices.filter { $0.access.workspaceID == nil || $0.access.workspaceID == workspace }.map(\.id))
+        guard !audience.isEmpty, !rows.isEmpty, let size = try? JSONEncoder().encode(rows).count,
+              size <= 800_000 else { return false }
+        let item = SharedReview(rows: rows, audience: audience)
+        reviews[workspace, default: [:]][kind] = item
+        let reviewedID = item.id, expiry = item.expiry
+        Task { [weak self] in
+            try? await Task.sleep(until: expiry, clock: .continuous)
+            if self?.reviews[workspace]?[kind]?.id == reviewedID { self?.clearReview(workspace, kind: kind) }
+        }
+        return true
+    }
+
     private var reviewingWrite = false
+
+    private var grants: [UUID: TrustedInput] = [:]
+
+    private func currentGrant(_ id: UUID) -> TrustedInput? {
+        guard let grant = grants[id], grant.active() else { return nil }
+        return grant
+    }
+
+    public func trustedUntil(_ id: UUID) -> Date? { currentGrant(id)?.displayEnd }
+
+    public func endTrust(_ id: UUID) { grants[id] = nil }
+
+    public func trust(_ id: UUID, minutes: Int) {
+        guard let grant = TrustedInput(minutes: minutes), isAvailable, accountPermitsAccess?() == true,
+              devices.contains(where: { $0.id == id && !$0.access.readOnly }) else { return }
+        grants[id] = grant
+        Task { [weak self] in
+            try? await Task.sleep(until: grant.deadline, clock: .continuous)
+            if self?.grants[id]?.id == grant.id { self?.endTrust(id) }
+        }
+    }
     @ObservationIgnored public var onFileReceived: (@MainActor (URL, Bool) -> Void)?
     public private(set) var waitingForApproval = false
     public var embeddedAddress: String?
@@ -98,6 +161,7 @@ public final class RemoteSessionHost {
         guard isSuspended != suspended else { return }
         isSuspended = suspended
         guard suspended else { return }
+        grants.removeAll()
         cancelInvitation()
         for id in Array(provisionalDevices.keys) { revoke(id) }
         for peer in Array(peers.values) { peer.close() }
@@ -111,7 +175,9 @@ public final class RemoteSessionHost {
     }
 
     public func stop() {
+        reviews.removeAll()
         enabled = false
+        grants.removeAll()
         cancelInvitation()
         for id in Array(routes.keys) { revoke(id) }
         for id in Array(peers.keys) { peers[id]?.close() }
@@ -164,6 +230,7 @@ public final class RemoteSessionHost {
     }
 
     public func revoke(_ id: UUID) {
+        endTrust(id)
         approvalDevices.remove(id)
         provisionalDevices.removeValue(forKey: id)?.cancel()
         for (upload, expiry) in completedUploads.removeValue(forKey: id)?.values ?? [:].values {
@@ -504,10 +571,21 @@ public final class RemoteSessionHost {
                 reply.error = "This action requires local review. Use the Mac directly."
                 return reply
             }
+            if let token = request.trustedSession {
+                guard currentGrant(deviceID)?.id == token else {
+                    reply.error = "Trust ended. Refresh and retry in Strict Mode."
+                    return reply
+                }
+                if request.operation == .input, request.attentionID == nil, session.attentionID == nil,
+                   session.requiresMacReview != true, session.codexAction == nil,
+                   session.activity != .blocked, session.isRunning {
+                    break
+                }
+            }
             reviewingWrite = true
             let approved = approveMobileWrite("Terminal \(session.id) \(String(reflecting: session.title))\n\(detail)")
             reviewingWrite = false
-            guard approved, accountPermitsAccess?() != false, peers[peerID] != nil,
+            guard approved, accountPermitsAccess?() != false, isAvailable, routes[deviceID] != nil, peers[peerID] != nil,
                   hub.sessions.contains(where: { $0.id == session.id && $0.isRunning && $0.attentionID == session.attentionID }) else {
                 reply.error = "Desktop approval denied or expired."
                 return reply
@@ -516,8 +594,33 @@ public final class RemoteSessionHost {
         }
         switch request.operation {
         case .list:
+            reply.trustedSession = currentGrant(deviceID)?.id
+            reply.supportsReview = true
             reply.sessions = visibleSessions
             reply.previewPorts = previewPorts.filter { previewGrants[$0]?.contains(deviceID) == true }.sorted()
+        case .reviewSnapshot:
+            guard let session, let kind = request.reviewKind,
+                  let item = reviews[session.workspaceID]?[kind], item.expiry > .now,
+                  item.audience.contains(deviceID) else {
+                reply.error = "On your Mac open GitHub or Changes in this workspace and choose Share with phone."
+                return reply
+            }
+            reply.reviewID = item.id
+            reply.reviewRows = item.rows
+        case .reviewProposal:
+            // Proposals are inert text. Only the local editor can import and submit them.
+            guard !access.readOnly, let session, let kind = request.reviewKind,
+                  ["Commit", "PR"].contains(kind),
+                  let item = reviews[session.workspaceID]?["Changes"],
+                  item.expiry > .now, item.audience.contains(deviceID), item.id == request.replyID,
+                  let data = request.bytes, !data.isEmpty, data.count <= 16000,
+                  let text = String(data: data, encoding: .utf8),
+                  !text.unicodeScalars.contains(where: { ($0.properties.generalCategory == .control && $0.value != 10) || $0.properties.generalCategory == .format }) else {
+                reply.error = "Unable to send draft. Check device access, refresh Changes and use plain text under 16 KB."
+                return reply
+            }
+            reviews[session.workspaceID]?["Changes"]?.proposals[kind == "PR"] = Proposal(sender: deviceID, text: text)
+            reply.accepted = true
         case .previewList:
             reply.previewPorts = previewPorts.filter { previewGrants[$0]?.contains(deviceID) == true }.sorted()
         case .previewOpen:

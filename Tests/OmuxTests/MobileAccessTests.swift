@@ -170,6 +170,11 @@ import Testing
 
     let credential = try await pair(client, to: SessionPairing(link: pairing.link), on: host)
     #expect(try await client.sessions().map(\.id) == [session.id])
+    await #expect(throws: RemoteSessionError.self) {
+        try await client.send(Data("unapproved".utf8), to: session.id)
+    }
+    host.approveMobileWrite = { _ in true }
+
     #expect(host.clientCount == 1)
     let otherPhone = RemoteTerminalClient()
     await #expect(throws: (any Error).self) { try await otherPhone.connect(to: credential) }
@@ -229,6 +234,7 @@ private func screenContains(_ text: String, client: RemoteTerminalClient, sessio
 @Test func pairedAttachmentOnlyPastesACompletedFileToTheChosenTerminal() async throws {
     let hub = SessionHub()
     let host = RemoteSessionHost(hub: hub)
+    host.approveMobileWrite = { _ in true } // Simulate desktop confirmation in this fixture.
     let client = RemoteTerminalClient()
     let otherClient = RemoteTerminalClient()
     defer { client.disconnect(); otherClient.disconnect(); host.stop() }
@@ -296,6 +302,7 @@ private func screenContains(_ text: String, client: RemoteTerminalClient, sessio
     let hub = SessionHub()
     let session = TerminalSession(directory: FileManager.default.temporaryDirectory, workspaceID: UUID(), hub: hub)
     let host = RemoteSessionHost(hub: hub)
+    host.approveMobileWrite = { _ in true } // Simulate desktop confirmation in this fixture.
     let client = RemoteTerminalClient()
     defer { client.disconnect(); host.stop(); session.close() }
 
@@ -325,7 +332,11 @@ private func screenContains(_ text: String, client: RemoteTerminalClient, sessio
     session.view.feed(text: "\u{1b}]7501;state=blocked:app=codex:kind=question\u{1b}\\")
     #expect(hub.sessions.first?.attentionID == token)
     let shiftLeft = Data("\u{1b}[1;2D".utf8)
-    _ = try await client.request(.input, sessionID: session.id, bytes: shiftLeft, attentionID: token)
+    // The strict input policy rejects escape sequences outside the enumerated navigation keys.
+    await #expect(throws: RemoteSessionError.self) {
+        try await client.request(.input, sessionID: session.id, bytes: shiftLeft, attentionID: token)
+    }
+    _ = try await client.request(.input, sessionID: session.id, bytes: Data("\u{1b}[A".utf8), attentionID: token)
     await #expect(throws: RemoteSessionError.self) {
         try await client.reply(Data("yes\r".utf8), to: session.id, attention: token, replyID: UUID())
     }
@@ -421,6 +432,7 @@ private func screenContains(_ text: String, client: RemoteTerminalClient, sessio
     let pairing = try #require(host.pairing(for: "127.0.0.1"))
     let credential = try await pair(client, to: pairing, on: host)
     #expect(try await client.request(.previewList).previewPorts == [])
+    #expect(try await client.request(.list).previewPorts == [])
     await #expect(throws: RemoteSessionError.self) {
         try await client.request(.previewOpen, previewPort: 3_000)
     }
@@ -428,8 +440,10 @@ private func screenContains(_ text: String, client: RemoteTerminalClient, sessio
     host.sharePreview(3_000) { true }
     host.sharePreview(credential.port) { true }
     #expect(try await client.request(.previewList).previewPorts == [3_000])
+    #expect(try await client.request(.list).previewPorts == [3_000])
     host.stopPreview(3_000)
     #expect(try await client.request(.previewList).previewPorts == [])
+    #expect(try await client.request(.list).previewPorts == [])
     await #expect(throws: RemoteSessionError.self) {
         try await client.request(.previewOpen, previewPort: 3_000)
     }
@@ -440,6 +454,7 @@ private func screenContains(_ text: String, client: RemoteTerminalClient, sessio
 @Test func phoneWorkspaceUploadKeepsExistingFilesUntilAConflictIsResolved() async throws {
     let hub = SessionHub()
     let host = RemoteSessionHost(hub: hub)
+    host.approveMobileWrite = { _ in true } // Simulate desktop confirmation in this fixture.
     let client = RemoteTerminalClient()
     let workspace = FileManager.default.temporaryDirectory.appending(component: UUID().uuidString)
     let folder = workspace.appending(component: "files")
@@ -472,7 +487,12 @@ private func screenContains(_ text: String, client: RemoteTerminalClient, sessio
             try await client.request(.attachmentStart, sessionID: terminal.id, attachmentName: "notes.txt", uploadFolder: subfolder)
         }
     }
-    for (policy, expectedName) in [("ask", nil), ("keepBoth", "notes (2).txt"), ("replace", "notes.txt")] {
+    // A paired phone may create a copy but cannot overwrite the original.
+    await #expect(throws: RemoteSessionError.self) {
+        try await client.request(.attachmentStart, sessionID: terminal.id, attachmentName: "notes.txt",
+                                 uploadFolder: "files", uploadConflict: "replace")
+    }
+    for (policy, expectedName) in [("ask", nil), ("keepBoth", "notes (2).txt")] {
         _ = try await client.request(.attachmentStart, sessionID: terminal.id, attachmentName: "notes.txt",
                                      uploadFolder: "files", uploadConflict: policy)
         _ = try await client.request(.attachmentChunk, sessionID: terminal.id, bytes: uploaded)
@@ -492,6 +512,7 @@ private func screenContains(_ text: String, client: RemoteTerminalClient, sessio
 @Test func phoneCommandPermissionUsesOnlyTheCurrentOptedInPrompt() async throws {
     let hub = SessionHub()
     let host = RemoteSessionHost(hub: hub)
+    host.approveMobileWrite = { _ in true } // Simulate desktop confirmation in this fixture.
     let client = RemoteTerminalClient()
     let attention = UUID()
     var terminal = TerminalSessionInfo(id: UUID(), workspaceID: UUID(), title: "Codex", directory: "/tmp",
@@ -600,6 +621,7 @@ func pair(_ client: RemoteTerminalClient, to invitation: SessionPairing, on host
     defer { try? FileManager.default.removeItem(at: folder) }
     let hub = SessionHub()
     let host = RemoteSessionHost(hub: hub)
+    host.approveMobileWrite = { _ in true } // Simulate desktop confirmation in this fixture.
     let client = RemoteTerminalClient()
     defer { client.disconnect(); host.stop() }
     var receipts: [String] = []
@@ -663,4 +685,20 @@ func pair(_ client: RemoteTerminalClient, to invitation: SessionPairing, on host
     _ = try await client.request(.previewOpen, previewPort: port)
     let answer = try await client.request(.list)
     #expect(answer.accepted == true)
+}
+
+@Test func trustedInputHasFixedDeadlinesAndUniqueGrants() throws {
+    let now = ContinuousClock.now
+    let wall = Date()
+    for duration in [0, -1, 1, 481] {
+        #expect(TrustedInput(minutes: duration) == nil)
+    }
+    for minutes in [15, 60, 480] {
+        let grant = try #require(TrustedInput(minutes: minutes, now: now, wall: wall))
+        let end = now.advanced(by: .seconds(minutes * 60))
+        #expect(grant.id != TrustedInput(minutes: minutes)?.id)
+        #expect(grant.active(now: end.advanced(by: .seconds(-1)), wall: wall))
+        #expect(!grant.active(now: end, wall: wall.addingTimeInterval(-60)))
+        #expect(!grant.active(now: now, wall: wall.addingTimeInterval(Double(minutes * 60))))
+    }
 }

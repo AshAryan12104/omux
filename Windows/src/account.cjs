@@ -34,7 +34,7 @@ function account(userData, safeStorage, shell, project, http = fetch) {
         issue = response.status === 400 ? 'Verify your account again.' : 'Unable to connect. Retry later.';
         return;
       }
-      session = {refresh:data.refresh_token, access:data.access_token, expires:Date.now()+data.expires_in*1000,
+      session = {user:data.user.id,refresh:data.refresh_token, access:data.access_token, expires:Date.now()+data.expires_in*1000,
         name:data.user.email || data.user.id};
       save();
     })().catch(() => { issue = dirty ? 'Unable to save sign-in. Retry before quitting.' : 'Unable to connect. Retry later.'; })
@@ -53,6 +53,24 @@ function account(userData, safeStorage, shell, project, http = fetch) {
   return {
     authorized: () => !!session?.access && session.expires > Date.now() && !issue,
     state: () => ({ name:session?.name, issue, waiting:!!busy || !!pending && pending.until > Date.now() }),
+    async work({kind,id}) {
+      await maintain();
+      const owner = session;
+      if (!owner?.access || owner.expires <= Date.now() || issue) throw Error('Sign in through Account first.');
+      const spaces = kind === 'Workspaces';
+      const suffix = spaces ? '' : '/' + id + '/' + workPath(kind,id);
+      const res = await http('https://api.omni-x.co.in/workspaces'+suffix, {
+        redirect:'error',signal:AbortSignal.timeout(15000),cache:'no-store',
+        headers:{Authorization:'Bearer '+owner.access}
+      });
+      if (!res.ok) throw Error('Unable to read Omnix. Check your account and retry.');
+      const rows = await res.json();
+      if(owner!==session || !Array.isArray(rows))throw Error('Refresh Omnix.');
+      return rows.filter(r=>uuid.test(r.id) && (spaces || r.workspace_id===id)).map(r=>spaces ?
+        {id:r.id,name:r.name,parent:r.parent_workspace_id} :
+        {id:r.id,title:r.title,status:r.status,owner:r.owner_name,mine:!!owner.user && r.owner_user_id===owner.user,
+          url:workLink({kind,id:r.id})});
+    },
     async email(address, code) {
       const email=String(address).trim();
       if(!secure() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length>254)
@@ -99,3 +117,15 @@ function account(userData, safeStorage, shell, project, http = fetch) {
   };
 }
 module.exports = {account};
+
+const uuid = /^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+function workPath(kind,id) {
+  if (!['Tasks','Decisions','Initiatives'].includes(kind) || typeof id !== 'string' || !uuid.test(id))
+    throw Error('Select an Omnix workspace.');
+  return kind.toLowerCase();
+}
+function workLink({kind,id}) {
+  if(kind==='GitHub' && typeof id==='string' && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+$/.test(id))return id;
+  return 'https://www.omni-x.co.in/'+workPath(kind,id)+'?id='+id.toLowerCase();
+}
+module.exports.workLink = workLink;

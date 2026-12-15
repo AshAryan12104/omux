@@ -4,6 +4,14 @@
 
 <h1 align="center">Omux</h1>
 
+## 0.2 preview workflow
+
+1. Open a repository. Use GitHub to browse issues, Changes to review a diff, or Omnix to share tasks, decisions and initiatives with Android.
+2. Pair a phone and choose View Only, Strict Mode or a time-limited Trusted Session. Strict Mode asks on desktop for each input or upload. Open Received to locate transferred files.
+3. In installed Windows and Linux previews, choose **Quit and keep sessions** to leave shells and agents running locally. Phone access stops. Reopen the same profile to reconnect. **End sessions and quit** stops the processes. Rebooting or stopping the helper ends continuity.
+
+These features describe the development build. Check [published assets](https://github.com/Omnix-hq/omux/releases) before installing.
+
 <p align="center">A native macOS terminal workspace with split panes, local web previews, and paired mobile access.</p>
 
 <p align="center">
@@ -36,7 +44,7 @@ See the [macOS editor and Files panel](docs/user-guide.md#desktop-controls) in t
 
 | Platform | Download or build | Requirements |
 | --- | --- | --- |
-| Windows preview | [Install Omux and open your first workspace](Windows/README.md) | Windows 11 x64. PowerShell, Command Prompt, WSL, and local workspaces. |
+| Windows preview | [Install Omux and open your first workspace](Windows/README.md) | Windows 11 x64. PowerShell, Command Prompt, WSL, and a collapsible Windows sidebar with branch, activity and folder details. |
 | Linux preview | [Install the Linux desktop app](Windows/README.md#linux-x64) | x86-64, glibc, GTK 3, desktop keyring recommended |
 | macOS | [Download the preview ZIP](https://github.com/Omnix-hq/omux/releases) or build below | macOS 14+. The preview ZIP is Apple Silicon. |
 | Android | [Get the Android app on GitHub][omnix-mobile-latest] ![Latest Omnix Android version][omnix-mobile-version] | Android 8.0+ on ARM64 |
@@ -77,11 +85,36 @@ On Mac and Windows, choose **Received** to copy a path or reveal a file. **Open*
 
 Each list keeps up to 200 recent paths from confirmed transfers. Upload saves to the active terminal directory or the existing subfolder you select. Temporary attachments use a private omux-mobile folder under the Mac temporary directory and last up to 15 minutes while access remains active. Clearing history on one device leaves files and the other device’s list untouched.
 
+On Mac, open the listening ports menu and share a port with paired phones. In Android **Sessions → Previews**, select the shared port. Stop sharing from the same Mac menu.
+
 On Android, choose **Save and paste** to insert the saved Mac file path into the active terminal without pressing Enter. Check the path and add instructions before submitting to an agent that can read the file. Choose **Save only** to store the file without changing terminal input. The confirmation shows the final Mac path. Shared phone previews support local servers on IPv4 and IPv6 loopback. Share the port again after restarting Omux.
 
-On Mac, right-click a workspace in the sidebar to rename it or move it up or down. The sidebar shows activity, the folder and available Git details. An updated Omnix phone client follows the Mac sidebar order and uses workspace names for terminal sessions. Updated clients and hosts accept files, photos and videos up to 64 MB each in writable local terminals.
+On Mac, right-click a workspace in the sidebar to rename it or move it up or down. The sidebar shows activity, the folder and available Git details. The paired phone and `omuxctl workspaces` follow the Mac sidebar order, including pinned workspaces, as soon as the workspace window appears. Updated clients and hosts accept files, photos and videos up to 64 MB each in writable local terminals.
 
 The [Windows preview](Windows/README.md#start-a-workspace) saves workspace names and order locally. Builds with **Mobile access** can pair one Android phone per session, share a development server and receive uploads. See [Windows setup](Windows/README.md#connect-android-to-windows).
+
+## Agent tools in local preview builds
+
+Open the command palette with **Cmd+Shift+P** on Mac or **Ctrl+Shift+P** on Windows and Linux. In the workspace folder, save an optional `omux.json` file with single-line commands.
+
+```json
+{"commands":[{"name":"Tests","command":"npm test"}]}
+```
+
+Choose **Project · Tests**, review the text and destination, then choose **Insert**. Omux does not press Return. Only insert commands into a clean shell prompt in a project you trust. Configuration files are limited to 64 KiB and the first 48 entries.
+
+- **Attention**. On Mac, the left sidebar shows a bell and alert summary beside the workspace. Visiting that workspace or clicking its terminal clears its unread indicator. Notifications keeps the history. Windows and Linux show terminal bells in the sidebar. Select the workspace to clear its badge and open the toolbar bell for recent alerts. Pin workspaces with the pin button.
+- **Claude Code Teams**. Choose this palette action in a local terminal. On Mac you can also run `omuxctl claude-teams`. This starts Claude Code in its experimental in-process teammate mode. Claude Code must be installed. Teammates share the lead terminal.
+- **Appearance**. Use **Use Ghostty** in Mac terminal settings, or the Ghostty command for this session on Windows and Linux. These read supported colors and font settings from `~/.config/ghostty/config`. Mac also offers opt-in Metal rendering for new SwiftTerm views.
+- **Review on Mac**. Choose **Changes** in the workspace sidebar. Switch between staged and unstaged files, select a file, and use the comment icon beside a diff line. Open **Review History** to see the file and diff line for new comments. Review is limited to the first 256 KB. Use **Agent** to prepare a prompt for your coding agent. Check it for private information before sharing. **Pull Request Status** shows failed checks and PR feedback. On Windows and Linux use **Git · Review** for temporary notes.
+- **Commit and publish on Mac**. Stage files in GitHub Desktop first. Choose **Changes → Commit** to review all staged files in this repository, even when viewing a single file. Paste an agent draft or enter your own title and description. Confirm to commit locally. Publish or push your branch yourself in GitHub Desktop. Choose **Changes → Draft PR** to compare that published branch with the repository default branch, then confirm to create a draft on GitHub. Omux does not push the branch. Sign into the GitHub CLI with `gh auth login` for GitHub actions.
+- **Windows and Linux**. The sidebar includes GitHub, Changes and Omnix work lists. Background phone approvals require an explicit decision in Strict Mode. In installed builds, choose **Quit and keep sessions** to exit the desktop and phone access while a local helper keeps shells and agents running. Reopen Omux to reconnect, or choose **End sessions and quit** to stop the shells. See the [desktop guide](Windows/README.md#agent-preview-on-windows-and-linux).
+- **Tasks on Mac**. Click **GitHub** in the sidebar to open issues for the current repository. Select All, Open or Closed, load more results and filter loaded pages by title or number. Choose a folder for a workspace or review an agent prompt.
+- **Omnix**. Open Omnix from the Mac sidebar with your signed-in Omnix account. Pick a workspace or subspace and browse Tasks, Decisions or Initiatives. Filter by title or choose Assigned to me for tasks. Click a title to open it in Omnix or choose Workspace on a task to start work in a local folder.
+- **Background approvals**. On an unlocked Mac, Omux brings one-time phone approval requests forward even when another app is active. Inspect the terminal and action before choosing Allow once. Return denies the request, and unanswered prompts expire after 90 seconds. Locked sessions remain suspended.
+- **Paired Android review**. In **GitHub**, **Omnix** or **Changes**, select **Share with phone**. Check the content before sharing. The selected diff or filtered results become readable for ten minutes by all currently paired phones authorized for this workspace. Stop sharing to prevent future reads. Existing copies remain on devices. In Android Sessions choose GitHub, Omnix or Changes and select the workspace. To update the snapshot share again on Mac and refresh on Android. A writable device can send text from Changes. In the corresponding Mac commit or draft PR editor choose **Import phone draft** and review before confirming. Resharing Changes or expiration clears pending drafts.
+- **Design Mode**. In a nonprivate Mac localhost browser tab choose **Design Mode · Pick Element**. In Windows or Linux Web Preview choose **Pick**. Select an element, check the selector, filtered markup and computed styles for private content, then copy. Escape cancels.
+- **History on Mac**. Open Browser Bookmarks → History to load a Chrome history export, Firefox session JSON or newline-separated URLs into one new tab. Up to 40 HTTP(S) entries are kept without queries or fragments. This does not restore logins or read installed browser profiles.
 
 ## Workflows
 
@@ -187,6 +220,10 @@ Omux is available under the [MIT License](LICENSE). The macOS terminal uses [Swi
 
 ### v0.2.0 security and distribution
 
-Before pairing, sign in under **Account** with an existing Omnix email and verify the code. **Create an Omnix Account** opens the registration page. A desktop account alone does not authorize a phone. Keep access view-only unless you need to send input. With full control, keep Omux in front and approve each input or upload on the desktop. The desktop rejects remote overwrite requests and certain ambiguous inputs. Review even a single return key against the visible terminal because it can submit earlier text. A local approval cannot guarantee that an arbitrary script is safe.
+On Mac, select **Account** to open the Omnix sign-in page in your default browser. Choose Google or verify an existing account by email code. If you close the tab, select **Account → Reopen Sign-In Page** while sign-in is pending. After verification, Omux returns to the foreground. **Create an account** opens registration in a separate tab. For Google, allow the Supabase callback `app.omux.desktop://auth/callback/*`. On Windows and Linux, use the email code under **Account**. A desktop account alone does not authorize a phone. Keep access view-only unless you need to send input. In Strict Mode, keep Omux in front and approve each input or upload on the desktop. The desktop rejects remote overwrite requests and certain ambiguous inputs. Review even a single return key against the visible terminal because it can submit earlier text. A local approval cannot guarantee that an arbitrary script is safe.
+
+**Trusted Session** is optional for a phone paired in **Strict Mode**. In Mobile Access, select that phone and choose 15 minutes, 1 hour or 8 hours. On Mac, turn off Current workspace only before pairing for control. On Android 11 or later, tap Unlock, verify with a strong biometric, then tap again to send. Returning from the background requires verification again. If unavailable, choose End trust now on the desktop to return to Strict Mode. Older clients still need desktop approval.
+
+Trust allows commands as your desktop user across all open terminals. The biometric check is local to the Android app. A compromised phone could send commands during the grant. File uploads and explicit permission decisions still require desktop review. Shell text can perform sensitive actions that Omux cannot identify. Expiry or End trust now returns to per-action review. Revoke or disconnect to remove access entirely. Locking the desktop or quitting ends trust. Running jobs continue.
 
 Standalone downloads use the in-app update mechanism. Managed builds use Microsoft Store or APT for updates. [Store and Debian packaging](Windows/README.md#managed-distribution)

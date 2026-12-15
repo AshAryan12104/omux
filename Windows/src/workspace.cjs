@@ -47,7 +47,8 @@ function validateWorkspace(data, folder) {
     const tree = visitTree(tab.tree, panes, 0);
     const name = typeof tab.name === 'string' ? tab.name.trim().replace(/[\x00-\x1f\x7f]/g, '').slice(0, 80) : '';
     const location = typeof tab.folder === 'string' && path.isAbsolute(tab.folder) ? tab.folder : null;
-    return { id, tree, ...(location ? {folder:location}:{}), ...(Number.isSafeInteger(tab.order) ? { order: tab.order } : {}), ...(name ? { name } : {}), active: panes.has(tab.active) ? tab.active : panes.values().next().value };
+    const link = typeof tab.workLink==='string' && /^https:\/\/(www\.omni-x\.co\.in\/tasks\?id=[a-f0-9-]{36}|github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+)$/.test(tab.workLink);
+    return { id, tree, ...(link ? {workLink:tab.workLink}:{}), ...(tab.pinned === true ? { pinned: true } : {}), ...(location ? {folder:location}:{}), ...(Number.isSafeInteger(tab.order) ? { order: tab.order } : {}), ...(name ? { name } : {}), active: panes.has(tab.active) ? tab.active : panes.values().next().value };
   });
   return { version: 1, folder, active: tabs.some(tab => tab.id === data.active) ? data.active : tabs[0].id, tabs };
 }

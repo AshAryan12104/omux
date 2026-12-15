@@ -14,6 +14,10 @@ contextBridge.exposeInMainWorld('omux', Object.freeze({
   workspace: {
     copy: text => ipcRenderer.invoke('workspace:copy', text),
     choose: () => ipcRenderer.invoke('workspace:choose'),
+    issues: (folder,state,page) => ipcRenderer.invoke('workspace:issues',folder,state,page),
+    diff: (folder,staged) => ipcRenderer.invoke('workspace:diff',folder,staged),
+    commands: folder => ipcRenderer.invoke('workspace:commands', folder),
+    appearance: () => ipcRenderer.invoke('workspace:appearance'),
     branch: folder => ipcRenderer.invoke('workspace:branch',folder),
     load: () => ipcRenderer.invoke('workspace:read'),
     save: data => ipcRenderer.invoke('workspace:save', data),
@@ -21,6 +25,7 @@ contextBridge.exposeInMainWorld('omux', Object.freeze({
   },
   preview: {
     open: address => ipcRenderer.invoke('preview:open', address),
+    pick: () => ipcRenderer.invoke("preview:pick"),
     reload: () => ipcRenderer.invoke('preview:reload'),
     close: () => ipcRenderer.invoke('preview:close'),
     setBounds: rect => ipcRenderer.invoke('preview:bounds', rect),

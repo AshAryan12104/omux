@@ -12,6 +12,7 @@ final class BrowserAccount {
     }
 
     struct SessionAccess {
+        var avatarImage: (SupabaseAccountSession, SupabaseProject) async -> CGImage? = { await OmnixAvatar.image(for: $0, project: $1) }
         var read: (SupabaseProject, Bool) throws -> SupabaseAccountSession? = {
             try AccountKeychain(project: $0).read(allowInteraction: $1)
         }
@@ -33,6 +34,8 @@ final class BrowserAccount {
     private(set) var needsAuthorization = false
     private(set) var avatar: CGImage?
 
+    private(set) var signInURL: URL?
+    @ObservationIgnored private var loginPage: DesktopLoginPage?
     @ObservationIgnored private var pending: BrowserSignInAttempt?
     @ObservationIgnored private var pendingLocal: LocalBrowserSignIn?
     @ObservationIgnored private var timeout: Task<Void, Never>?
@@ -206,37 +209,22 @@ final class BrowserAccount {
             (session?.expiresAt ?? .distantPast) > Date()
     }
 
-    func emailSignIn(_ email: String, code: String?) async -> Bool {
-        guard phase == .signedOut || needsAuthorization, let project else { return false }
-        let api = SupabaseAuthAPI(project: project)
-        let previous = phase
-        phase = .confirming
-        message = nil
-        do {
-            guard let code else {
-                try await api.sendEmailCode(email)
-                phase = previous
-                return true
-            }
-            let updated = try await api.verifyEmail(email, code: code)
-            guard phase == .confirming, self.project == project else { return false }
-            if identity?.id != updated.identity.id { avatar = nil }
-            session = updated
-            identity = updated.identity
-            needsAuthorization = false
-            needsKeychainAccess = false
-            saveSession(updated, project: project, allowInteraction: true)
-            phase = .signedIn
-            Task { await refreshAvatar() }
-            return true
-        } catch {
-            phase = previous
-            message = "Check the email or code and try again. New to Omnix? Create an account first."
-            return false
-        }
+    private func completeBrowserLogin(_ updated: SupabaseAccountSession, project: SupabaseProject) {
+        clearPending()
+        if identity?.id != updated.identity.id { avatar = nil }
+        session = updated
+        identity = updated.identity
+        needsAuthorization = false
+        needsKeychainAccess = false
+        saveSession(updated, project: project, allowInteraction: true)
+        phase = .signedIn
+        NSApp?.activate(ignoringOtherApps: true)
+        Task { await refreshAvatar() }
     }
 
-    func startSignIn(chooseAccount: Bool = false) async {
+    func startSignIn(chooseAccount: Bool = false,
+                     openPage: (URL) async throws -> Void = BrowserAccount.openInDefaultBrowser,
+                     fetch: SupabaseAuthAPI.Fetch? = nil) async {
         guard (phase == .signedOut || (phase == .signedIn && needsAuthorization)), let project else { return }
         let attempt = BrowserSignInAttempt()
         pending = attempt
@@ -250,7 +238,30 @@ final class BrowserAccount {
             self.message = "Sign-in timed out. Start again when you’re ready."
         }
         do {
-            try await Self.openInDefaultBrowser(attempt.authorizationURL(for: project, chooseAccount: chooseAccount))
+            let google = attempt.authorizationURL(for: project, chooseAccount: chooseAccount)
+            guard project.url == SupabaseProject.omnix?.url else {
+                try await openPage(google)
+                return
+            }
+            let api = SupabaseAuthAPI(project: project, fetch: fetch)
+            let page = try DesktopLoginPage(google: google) { [weak self] form in
+                guard let self, pending?.id == attempt.id, phase == .waitingForBrowser else { return false }
+                do {
+                    guard let code = form.code else {
+                        try await api.sendEmailCode(form.email)
+                        return pending?.id == attempt.id
+                    }
+                    let updated = try await api.verifyEmail(form.email, code: code)
+                    guard pending?.id == attempt.id, phase == .waitingForBrowser else { return false }
+                    completeBrowserLogin(updated, project: project)
+                    return true
+                } catch { return false }
+            }
+            loginPage = page
+            let url = try await page.start()
+            guard pending?.id == attempt.id else { return }
+            signInURL = url
+            try await openPage(url)
         } catch {
             guard pending?.id == attempt.id else { return }
             cancelSignIn()
@@ -294,6 +305,15 @@ final class BrowserAccount {
         _ = try await NSWorkspace.shared.open([page], withApplicationAt: browser, configuration: .init())
     }
 
+    func reopenSignIn(openPage: (URL) async throws -> Void = BrowserAccount.openInDefaultBrowser) async {
+        guard phase == .waitingForBrowser, let url = signInURL else { return }
+        message = nil
+        do { try await openPage(url) }
+        catch {
+            if signInURL == url { message = "Couldn’t reopen the sign-in page. Check your default browser." }
+        }
+    }
+
     func cancelSignIn() {
         guard phase == .waitingForBrowser || phase == .waitingForLocalBrowser else { return }
         clearPending()
@@ -322,14 +342,7 @@ final class BrowserAccount {
         phase = .confirming
         do {
             let session = try await SupabaseAuthAPI(project: project).exchange(code: code, verifier: attempt.verifier)
-            if identity?.id != session.identity.id { avatar = nil }
-            self.session = session
-            identity = session.identity
-            needsAuthorization = false
-            needsKeychainAccess = false
-            saveSession(session, project: project, allowInteraction: true)
-            phase = .signedIn
-            Task { await refreshAvatar() }
+            completeBrowserLogin(session, project: project)
         } catch {
             phase = session == nil ? .signedOut : .signedIn
             message = "Couldn’t confirm sign-in. \(error.localizedDescription)"
@@ -377,6 +390,9 @@ final class BrowserAccount {
     }
 
     private func clearPending() {
+        signInURL = nil
+        loginPage?.stop()
+        loginPage = nil
         pending = nil
         pendingLocal?.removePage()
         pendingLocal = nil
@@ -389,7 +405,7 @@ final class BrowserAccount {
         avatarRequest = id
         defer { if avatarRequest == id { avatarRequest = nil } }
         guard let current = try? await validSession(), current.identity.id == id else { return }
-        let image = await OmnixAvatar.image(for: current, project: project)
+        let image = await sessionAccess.avatarImage(current, project)
         guard phase == .signedIn, session?.identity.id == current.identity.id, self.project == project else { return }
         avatar = image
     }

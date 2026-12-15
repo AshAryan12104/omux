@@ -339,3 +339,12 @@ test('workspace names and order survive a layout save', t => {
   saveWorkspace(file, layout);
   assert.deepEqual(loadWorkspace(file).workspace.tabs.map(tab => tab.name), ['Design', 'Build']);
 });
+
+test('only explicit workspace pins survive layout validation', () => {
+  const layout = freshWorkspace();
+  layout.tabs[0].pinned = true;
+  layout.tabs.push({...freshWorkspace().tabs[0], pinned: 'false'});
+  const restored = validateWorkspace(JSON.parse(JSON.stringify(layout)), null);
+  assert.equal(restored.tabs[0].pinned, true);
+  assert.equal(restored.tabs[1].pinned, undefined);
+});

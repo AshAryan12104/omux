@@ -28,9 +28,8 @@ struct MobileAccessView: View {
 
     private var pairing: SessionPairing? { host.pairing(for: address) }
 
-    var body: some View {
+    private var accessSettings: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Mobile Access").font(.title2.weight(.semibold))
             if let status = deviceSharing.status, host.enabled {
                 Text(status).foregroundStyle(.secondary)
             } else if host.enabled, account.identity != nil {
@@ -61,10 +60,13 @@ struct MobileAccessView: View {
                 if currentWorkspaceOnly {
                     Text("Phones paired to one workspace have view-only access.").foregroundStyle(.secondary)
                 } else {
-                    Toggle("View only", isOn: $readOnly)
+                    Picker("Access", selection: $readOnly) {
+                        Text("View Only").tag(true)
+                        Text("Strict Mode").tag(false)
+                    }.pickerStyle(.segmented)
                         .disabled(host.starting || host.invitationPort != nil)
                     if !readOnly {
-                        Text("Each input and file upload requires approval on your Mac.")
+                        Text("Approve each action here, or start a Trusted Session after pairing.")
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -110,9 +112,23 @@ struct MobileAccessView: View {
                         HStack {
                             VStack(alignment: .leading) {
                                 Text("Phone paired \(device.pairedAt.formatted(date: .omitted, time: .shortened))")
-                                Text("\(device.access.readOnly ? "View only" : "Full control") · \(device.access.workspaceID == nil ? "All workspaces" : "One workspace")")
+                                Text("\(device.access.readOnly ? "View Only" : (host.trustedUntil(device.id) == nil ? "Strict Mode" : "Trusted Session")) · \(device.access.workspaceID == nil ? "All workspaces" : "One workspace")")
                                     .font(.caption).foregroundStyle(.secondary)
                                 if !device.access.readOnly {
+                                    if let end = host.trustedUntil(device.id) {
+                                        Text("Until \(end.formatted(date: .omitted, time: .shortened)) · All terminals")
+                                        Button("End trust now") { host.endTrust(device.id) }
+                                    } else {
+                                        Text("Trusted input can run any command as you in all terminals. Uploads and permission prompts still need review.")
+                                            .font(.caption).fixedSize(horizontal: false, vertical: true)
+                                        Menu("Start Trusted Session") {
+                                            ForEach([15, 60, 480], id: \.self) { minutes in
+                                                Button(minutes == 15 ? "15 minutes" : minutes == 60 ? "1 hour" : "8 hours") {
+                                                    host.trust(device.id, minutes: minutes)
+                                                }
+                                            }
+                                        }
+                                    }
                                     Toggle("Allow Codex approvals", isOn: Binding(
                                         get: { host.approvalDevices.contains(device.id) },
                                         set: { host.setCodexApprovals($0, for: device.id) }
@@ -161,6 +177,17 @@ struct MobileAccessView: View {
                      destination: URL(string: "https://tailscale.com/docs/install/mac")!)
                     .font(.caption)
             }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Mobile Access").font(.title2.weight(.semibold))
+            ScrollView {
+                accessSettings.padding(.horizontal, 2)
+            }
+            .frame(height: min(490, (NSScreen.main?.visibleFrame.height ?? 760) - 210))
             Divider()
             HStack {
                 if host.enabled {

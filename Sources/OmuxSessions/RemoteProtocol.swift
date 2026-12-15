@@ -71,7 +71,7 @@ struct RemoteRequest: Codable {
     enum Operation: String, Codable {
         case list, screen, input, reply, receipt, redeem, authenticate, commandPermission
         case attachmentStart, attachmentChunk, attachmentFinish, attachmentCancel
-        case previewList, previewOpen
+        case previewList, previewOpen, reviewSnapshot, reviewProposal
     }
     let id: UUID
     let operation: Operation
@@ -87,6 +87,8 @@ struct RemoteRequest: Codable {
     var uploadConflict: String? = nil
     var approvalToken: Data? = nil
     var approveCommand: Bool? = nil
+    var trustedSession: UUID? = nil
+    var reviewKind: String? = nil
     var previewPort: UInt16? = nil
 }
 
@@ -96,6 +98,9 @@ struct RemoteReply: Codable {
     var screen: TerminalSnapshot?
     var error: String?
     var accepted: Bool?
+    var reviewID: UUID?
+    var reviewRows: [[String]]?
+    var supportsReview: Bool?
     var previewPorts: [UInt16]?
     var pairingPort: UInt16?
     var pairingKey: Data?
@@ -103,6 +108,7 @@ struct RemoteReply: Codable {
     var uploadedPath: String?
     var pastedUpload: Bool?
     var uploadedName: String?
+    var trustedSession: UUID?
     var uploadNameConflict: Bool?
 }
 

@@ -43,6 +43,20 @@ async function exerciseLayout(restoring, recovering) {
 
   await waitFor('Start both shell profiles', () => panes().length === (restoring ? 2 : 1) &&
     panes().every(pane => pane.dataset.state === 'running'));
+  if (['win32','linux'].includes(window.omux.platform)) {
+    const row = find('#tabs [aria-current=true]');
+    const toggle = find('[aria-controls=windows-list]');
+    if (!row || !toggle || getComputedStyle(row).display !== 'grid' ||
+        row.querySelector('strong').textContent !== find('#selected-name').textContent ||
+        !row.querySelector('.activity').textContent || !row.querySelector('small').textContent) {
+      throw new Error('The active Windows row must show its title, activity and folder.');
+    }
+    const width = find('#panes').clientWidth;
+    toggle.click();
+    if (find('#panes').clientWidth <= width) throw new Error('Collapsing Windows did not expand the terminal.');
+    toggle.click();
+    if (find('#panes').clientWidth !== width) throw new Error('Restoring Windows changed the layout.');
+  }
   const notice = find('#workspace-recovery');
   if (recovering ? notice.hidden || notice.textContent !== 'Recovered the previous workspace layout.' : !notice.hidden) {
     throw new Error('The workspace recovery notice did not match the saved layout state.');

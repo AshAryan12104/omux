@@ -50,6 +50,14 @@
     </div>
     <main id="panes" aria-label="Terminal panes" aria-keyshortcuts="Control+Shift+PageUp Control+Shift+PageDown"></main>
   </section>
+  <dialog id="notifications" aria-labelledby="notification-title">
+    <form method="dialog" class="heading">
+      <h2 id="notification-title">Notifications</h2>
+      <button type="button" id="clear-alerts">Clear all</button>
+      <button>Done</button>
+    </form>
+    <div id="notification-list"></div>
+  </dialog>
   <dialog id="protect">
     <form method="dialog"><h2>End this terminal session?</h2>
       <p>Closing stops the shell, including running scripts and idle coding agents.</p>
@@ -71,13 +79,17 @@
       <p id="phone-status" role="status"></p>
       <div id="configure">
         <label>Connection<select id="network"></select></label>
-        <label>Phone access<select id="access"><option value="view">View only</option><option value="control">Full control</option></select></label>
-        <p>View only shows all open terminals. Full control requires approval on this desktop for each input or upload.</p>
+        <label>Phone access<select id="access"><option value="view">View only</option><option value="control">Strict Mode</option></select></label>
+        <p>View only shows all open terminals. Strict Mode asks each time. After pairing, you can start a Trusted Session.</p>
         <p>Built-in Tailscale saves its device identity on this PC and disconnects when sharing stops.</p>
         <button class="primary" id="pair-start">Start pairing</button>
       </div>
       <button id="network-login" hidden>Sign in to Tailscale</button>
       <canvas id="qr" hidden aria-label="Scan this private pairing code in Omnix"></canvas>
+      <div id="trust-panel" hidden>
+        <label>Trusted Session<select id="trust-time"><option value="15">15 minutes</option><option value="60">1 hour</option><option value="480">8 hours</option></select></label>
+        <button id="trust-toggle">Start Trusted Session</button>
+      </div>
       <div id="sharing" hidden>
         <label>Local HTTP server port<input id="port" type="number" placeholder="3000" min="1024" max="65535"></label>
         <p>Only share a development server you trust. Your paired phone will have access for up to 15 minutes.</p>
@@ -109,6 +121,7 @@
     <span id="status" role="status">Loading workspace…</span>
     <span id="workspace-recovery" role="status" hidden></span>
     <span id="runtime"></span>
+    <span id="shell-count"></span>
     <button id="received">Received</button>
   </footer>
   <aside id="received-preview" hidden aria-label="Received file preview">

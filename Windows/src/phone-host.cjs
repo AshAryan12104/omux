@@ -26,6 +26,9 @@ function phoneHost({window,dialog,userData,terminals,folder}, runtime=require('e
   const auth=account(userData,safeStorage,shell,require(app.isPackaged ? './OmnixAccount.json' : '../../Sources/OmuxSessions/Resources/OmnixAccount.json'));
   const files=uploads(userData,(id,text)=>{if(!terminals.running(id))return false;terminals.write(id,text);return true;});
   let worker, network, login, address, link, paired, viewOnly, status='', grant, snapshots=[];
+  const trust=require('./mobile-review.cjs').timedAccess();
+  const gate = require('./mobile-review.cjs').approvalGate(window, dialog);
+  const reviews = new Map();
   let expiry;
   function unshare() {
     clearTimeout(expiry);
@@ -35,6 +38,8 @@ function phoneHost({window,dialog,userData,terminals,folder}, runtime=require('e
   const pending=new Map();
 
   function stop(message='') {
+    gate.cancel(); reviews.clear();
+    trust.end();
     unshare();
     const child=worker;
     worker=null;
@@ -58,10 +63,11 @@ function phoneHost({window,dialog,userData,terminals,folder}, runtime=require('e
       network.stdin.write('+'+port+'\n');
     });
   }
-  function request(connection,req) {
+  async function request(connection,req) {
     if(!auth.authorized()) return {error:'Sign in to Omnix on the desktop.'};
     const sessions=snapshots.filter(s=>terminals.running(s.id));
     if(req.operation==='list') return {
+      trustedSession:trust.active()?.id,
       sessions:sessions.map(({lines,scrollback,profile,...info})=>info),
       previewPorts:grant && grant.until>Date.now()?[grant.port]:[]
     };
@@ -70,14 +76,38 @@ function phoneHost({window,dialog,userData,terminals,folder}, runtime=require('e
     const current=sessions.find(s=>s.id===req.sessionID);
     if(!current) return {error:'Terminal unavailable'};
     if(req.operation==='screen') return {screen:{lines:current.lines,scrollback:current.scrollback}};
+    if(req.operation==='reviewSnapshot'){
+      const key=current.workspaceID+'/'+req.reviewKind;
+      const review=reviews.get(key);
+      if(review && review.until>Date.now())return {reviewID:review.id,reviewRows:review.rows};
+      reviews.delete(key);
+      return {error:'On your Mac open GitHub or Changes in this workspace and choose Share with phone.'};
+    }
     if(viewOnly) return {error:'View only'};
+    if(req.operation==='reviewProposal'){
+      const review=reviews.get(current.workspaceID+'/Changes');
+      if(!review || review.until<=Date.now() || review.id!==req.replyID ||
+         !['Commit','PR'].includes(req.reviewKind) || typeof req.bytes!=='string' || req.bytes.length>21848)
+        return {error:'Refresh Changes and try again.'};
+      const bytes=Buffer.from(req.bytes,'base64');
+      const text=bytes.toString('utf8');
+      if(!text.trim() || bytes.length>16384 || bytes.toString('base64')!==req.bytes ||
+          !Buffer.from(text).equals(bytes) || /[\p{Cf}\x00-\x08\x0b-\x1f\x7f-\x9f]/u.test(text))
+        return {error:'Use plain text under 16 KB.'};
+      review[req.reviewKind]=text;
+      return {accepted:true};
+    }
     if(['input','pasteReceived','attachmentStart'].includes(req.operation)) {
       const detail=require('./mobile-review.cjs').reviewText(req,current);
-      if(!detail || !window.isFocused() || dialog.showMessageBoxSync(window,{
-        type:'warning',message:'Allow this phone action once?',detail:detail+
-          '\nCheck the active prompt and any pending input before allowing. This can run code as you.',
-        buttons:['Deny','Allow once'],defaultId:0,cancelId:0
-      })!==1 || !paired || viewOnly || !auth.authorized() || !terminals.running(current.id)) return {error:'Desktop approval required.'};
+      if(!detail || !paired) return {error:'Desktop review unavailable.'};
+      if(req.trustedSession && req.trustedSession!==trust.active()?.id)
+        return {error:'Trust ended. Refresh and retry in Strict Mode.'};
+      const source = worker;
+      if (!trust.permits(req,current) && !await gate.ask(connection, detail))
+        return {error:'Desktop approval denied or expired.'};
+      if (worker !== source || !paired || viewOnly || !auth.authorized() || !terminals.running(current.id)
+          || !snapshots.some(s=>s.id===current.id && s.directory===current.directory && s.workspaceID===current.workspaceID))
+        return {error:'Desktop approval denied or expired.'};
     }
     if(req.operation==='pasteReceived'){
       const item=files.list().find(x=>x.file===req.uploadedPath);
@@ -106,8 +136,8 @@ function phoneHost({window,dialog,userData,terminals,folder}, runtime=require('e
       if(worker!==child)return;
       try {
         if(msg.expired)return stop('Pairing expired or declined.');
-        if(msg.closed)return files.discard(msg.closed);
-        if(msg.paired){paired=true;link=null;status=viewOnly?'Connected · View only':'Connected · Full control';return;}
+        if(msg.closed){ gate.cancel(msg.closed); return files.discard(msg.closed); }
+        if(msg.paired){paired=true;link=null;status=viewOnly?'Connected · View only':'Connected · Strict Mode';return;}
         if(msg.key){
           if(!await route(msg.port))return ended();
           if(worker!==child)return;
@@ -123,7 +153,7 @@ function phoneHost({window,dialog,userData,terminals,folder}, runtime=require('e
             buttons:['Decline','Approve'],defaultId:0,cancelId:0});
           response={ok:choice.response===1,viewOnly};
         } else if(msg.type==='route') response={ok:await route(msg.port)};
-        else if(msg.type==='request' && paired) response=request(msg.connection,msg.request);
+        else if(msg.type==='request' && paired) response=await request(msg.connection,msg.request);
         if(worker===child)child.send({id:msg.id,response:response||{error:'Access denied'}});
       }catch{ended();}
     });
@@ -147,14 +177,33 @@ function phoneHost({window,dialog,userData,terminals,folder}, runtime=require('e
   }
   function lock(){stop('Access stopped when the screen locked.');}
   powerMonitor.on('lock-screen',lock);
+  powerMonitor.on('suspend',lock);
   return {
     callback:auth.callback,finish:auth.finish,
-    stop(){powerMonitor.off('lock-screen',lock);auth.stop();stop();},
+    stop(){powerMonitor.off('lock-screen',lock);powerMonitor.off('suspend',lock);auth.stop();stop();},
     reset:()=>stop(),
     async action(op,arg) {
       switch(op) {
+        case 'work': return auth.work(arg);
+        case 'open-work': return shell.openExternal(require('./account.cjs').workLink(arg));
+        case 'phone-draft': {
+          const review=reviews.get(arg.workspace+'/Changes');
+          if(!paired || !auth.authorized() || !review || review.until<=Date.now() ||
+              review.rows[0][1]!==arg.diff || !['PR','Commit'].includes(arg.kind)) return '';
+          return review[arg.kind] || '';
+        }
+        case 'share-work': {
+          if(!paired || !auth.authorized() || !snapshots.some(s=>s.workspaceID===arg.workspace))
+            throw Error('Connect a phone and open a running workspace first.');
+          const key=arg.workspace+'/'+arg.kind;
+          if(!arg.rows){reviews.delete(key);return;}
+          if(!Array.isArray(arg.rows)||!arg.rows.length||Buffer.byteLength(JSON.stringify(arg.rows))>800000)
+            throw Error('Filter the list before sharing.');
+          reviews.set(key,{rows:arg.rows,id:require('node:crypto').randomUUID(),until:Date.now()+600000});
+          return;
+        }
         case 'state': return {account:auth.state(),addresses:addresses(),active:!!worker||!!network,
-          status,link,paired,viewOnly,login:!!login,preview:grant?.until>Date.now()?grant.port:null,
+          status,link,paired,viewOnly,trustedUntil:trust.active()?.until,login:!!login,preview:grant?.until>Date.now()?grant.port:null,
           files:arg ? files.list() : [],streaming:!!worker};
         case 'frames':
           if(worker && Array.isArray(arg))snapshots=arg.map(s=>({...s,directory:folder(s.id),workspacePath:folder(s.id),
@@ -168,6 +217,19 @@ function phoneHost({window,dialog,userData,terminals,folder}, runtime=require('e
           else if(addresses().includes(arg.address) || (options.loopback && arg.address==='127.0.0.1'))listen(arg.address);
           else throw Error('Select a private network.');
           break;
+        case 'trust': {
+          if(!paired || viewOnly || !auth.authorized() || !window.isFocused() || ![15,60,480].includes(arg))
+            throw Error('Select a paired phone in Strict Mode.');
+          const owner=worker;
+          const result=dialog.showMessageBoxSync(window,{
+            type:'warning',message:'Trust this phone for '+arg+' minutes?',
+            detail:'This phone can run arbitrary commands as you in all terminals. Uploads and saved path pastes still require approval.',
+            buttons:['Cancel','Start Trusted Session'],defaultId:0,cancelId:0
+          });
+          if(result===1 && owner===worker && paired && !viewOnly && auth.authorized())trust.start(arg);
+          break;
+        }
+        case 'endTrust':trust.end();break;
         case 'stop':stop();break;
         case 'emailCode':return auth.email(arg);
         case 'emailVerify':if(arg?.code)return auth.email(arg.email,arg.code);break;

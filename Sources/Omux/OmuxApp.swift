@@ -107,6 +107,7 @@ private struct WorkspaceWindowContent: View {
             .frame(minWidth: 720, minHeight: 460)
             .background(WorkspaceWindowProbe { window in windows.register(window, as: id) })
             .onAppear {
+                windows.workspaceAppeared(id)
                 delegate.windows = windows
                 delegate.openWorkspaceWindow = { [weak manager = windows] in
                     if let manager { showWindow(id: "workspace", value: manager.newWindow()) }
@@ -318,7 +319,7 @@ private struct WorkspaceCommands: Commands {
             Toggle("Automatically Download Updates", isOn: Binding(
                 get: { updates.automatic }, set: { updates.setAutomatic($0) }
             )).disabled(!updates.configured)
-            Button("Account…") { model.showsAccount = true }
+            Button("Account…") { model.openAccount() }
             Button("Mobile Access…") { model.showsMobileAccess = true }
         }
     }

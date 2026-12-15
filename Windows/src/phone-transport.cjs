@@ -115,7 +115,7 @@ async function start(host, ask, event) {
             }
             return { accepted: true, viewOnly: approval.viewOnly };
           }
-          if (approval.viewOnly && !['list','screen'].includes(req.operation)) return { error: 'View-only access' };
+          if (approval.viewOnly && !['list','screen','reviewSnapshot'].includes(req.operation)) return { error: 'View-only access' };
           const response = await ask({ type: 'request', connection, request: req });
           if (!response.forward) return response;
           const { port, address } = response.forward;
@@ -141,6 +141,12 @@ async function start(host, ask, event) {
   return { port: invite.port, key: invitation.toString('base64url'), stop };
 }
 
+function timeoutFor(message) {
+  if(message.type==='approve')return 120000;
+  if(message.type==='request' && ['input','attachmentStart','pasteReceived'].includes(message.request?.operation))return 110000;
+  return 8000;
+}
+
 if (require.main === module) {
   const waiting = new Map();
   process.on('disconnect', () => process.exit());
@@ -150,11 +156,11 @@ if (require.main === module) {
   });
   const ask = message => new Promise(resolve => {
     const id = crypto.randomUUID();
-    const timer = setTimeout(() => waiting.get(id)?.({ error: 'Request expired' }), message.type === 'approve' ? 120000 : 8000);
+    const timer = setTimeout(() => waiting.get(id)?.({ error: 'Request expired' }), timeoutFor(message));
     waiting.set(id, result => { clearTimeout(timer); waiting.delete(id); resolve(result); });
     process.send({ id, ...message });
   });
   start(process.argv[2], ask, event => process.send(event))
     .then(({ port, key }) => process.send({ port, key })).catch(() => process.exit(1));
 }
-module.exports = { start, cipher, identity, exporter };
+module.exports = { timeoutFor, start, cipher, identity, exporter };

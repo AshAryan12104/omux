@@ -88,6 +88,15 @@ final class WorkspaceWindows {
         return ids.filter { $0 != current && !visibleIDs.contains($0) }
     }
 
+    // SwiftUI can show the workspace before the AppKit probe attaches.
+    func workspaceAppeared(_ id: UUID) {
+        guard !quitting, models[id] != nil, !visibleIDs.contains(id) else { return }
+        visibleIDs.append(id)
+        closedIDs.removeAll { $0 == id }
+        closedWindowInfo.removeValue(forKey: id)
+        if visibleIDs.count == 1 { activate(id) }
+    }
+
     func register(_ window: NSWindow, as id: UUID) {
         guard registrations[id]?.window !== window else { return }
         unregister(id)
@@ -99,10 +108,8 @@ final class WorkspaceWindows {
             [weak self] _ in MainActor.assumeIsolated { self?.closed(id) }
         }
         registrations[id] = Registration(window: window, focus: focus, close: close)
-        if !visibleIDs.contains(id) { visibleIDs.append(id) }
-        closedIDs.removeAll { $0 == id }
-        closedWindowInfo.removeValue(forKey: id)
-        if window.isKeyWindow || visibleIDs.count == 1 { activate(id) }
+        workspaceAppeared(id)
+        if window.isKeyWindow { activate(id) }
         persistWindowList()
     }
 
@@ -354,7 +361,7 @@ final class WorkspaceWindows {
         }
         if command.operation == .workspaces {
             let workspaces = visibleIDs.flatMap { id in
-                model(for: id).workspaces.map { workspace in
+                model(for: id).sidebarWorkspaces.map { workspace in
                     LocalWorkspaceInfo(id: workspace.id, title: workspace.title, folder: workspace.sidebarFolder.path,
                                        panes: workspace.tree.panes.count, windowID: id,
                                        selected: id == activeID && workspace.id == active.selectedWorkspaceID)

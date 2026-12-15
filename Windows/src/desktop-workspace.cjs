@@ -3,9 +3,11 @@ const { APP_URL } = require('./assets.cjs');
 const { freshWorkspace, loadWorkspace, saveWorkspace } = require('./workspace.cjs');
 const { isDirectory, terminalSessions } = require('./terminal.cjs');
 
-function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost, updates }) {
+function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost, updates, sessionRuntime }) {
   const owner = window.webContents;
-  const terminals = terminalSessions(owner);
+  const terminals = sessionRuntime
+    ? require('./session-client.cjs').persistentSessions(owner,{userData,...sessionRuntime})
+    : terminalSessions(owner);
   const file = path.join(userData, 'workspace-v1.json');
   let { workspace, recovery } = loadWorkspace(file);
   const phone = phoneHost?.({ window, dialog, userData, terminals, folder: id => terminals.directory(id) ?? workspace.folder ?? require('node:os').homedir() });
@@ -13,10 +15,12 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost
   stop.hasLive = terminals.hasLive;
   let choosingFolder = false;
   let stopping = false;
-  function stop() {
+  stop.canDetach = !!sessionRuntime;
+  function stop(detach = false) {
+    if (stopping) return;
     stopping = true;
     phone?.stop();
-    return terminals.closeAll();
+    return (detach === true && sessionRuntime) ? terminals.detach() : terminals.closeAll();
   }
 
   const permitted = new Set(workspace.tabs.map(tab => tab.folder).filter(Boolean));
@@ -40,12 +44,26 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost
     'updates:action': (op, arg) => { if (!stopping) return updates?.run(op,arg); },
     'phone:action': (op, arg) => { if (!stopping) return phone?.action(op, arg); },
     'preview:open': address => { if (!stopping) preview.open(address); },
+    'preview:pick': async () => {
+      if (stopping) return;
+      const result = await preview.pick();
+      if (!result || stopping) return;
+      const {response} = await dialog.showMessageBox(window, {
+        title: 'Design Mode', message: 'Copy this selection to your clipboard?',
+        detail: result, buttons: ['Cancel', 'Copy'], defaultId: 0, cancelId: 0
+      });
+      if (response === 1 && !stopping) require('electron').clipboard.writeText(result);
+    },
     'preview:reload': () => { if (!stopping) preview.reload(); },
     'preview:close': () => preview.close(),
     'preview:bounds': rect => { if (!stopping) preview.setBounds(rect); },
     'workspace:copy': text => {
       if (typeof text === 'string' && text.length <= 16000000) require('electron').clipboard.writeText(text);
     },
+    'workspace:issues': (folder,state,page) => require('./project-actions.cjs').issues(checked(folder),state,page),
+    'workspace:diff': (folder,staged) => require('./project-actions.cjs').diff(checked(folder),staged),
+    'workspace:commands': folder => require('./project-actions.cjs').commands(checked(folder)),
+    'workspace:appearance': () => require('./project-actions.cjs').appearance(),
     'workspace:branch': async location => {
       const folder = checked(location) ?? require('node:os').homedir();
       const run = require('node:util').promisify(require('node:child_process').execFile);
@@ -59,7 +77,11 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost
         return { folder, repo, branch: stdout.trim() === 'HEAD' ? 'Detached HEAD' : stdout.trim() };
       } catch { return { folder, branch: '' }; }
     },
-    'workspace:read': () => recovery ? { ...workspace, recovery } : workspace,
+    'workspace:read': () => {
+      const data = recovery ? {...workspace,recovery} : workspace;
+      if (!sessionRuntime) return data;
+      return terminals.list().then(resume=>({...data,resume}));
+    },
     'workspace:save': data => {
       if (data?.folder !== workspace.folder) return;
       for (const tab of data.tabs) checked(tab.folder);
@@ -112,10 +134,10 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost
     });
   }
   window.once('closed', () => {
-    stop();
+    stop(!!sessionRuntime);
     for (const channel of Object.keys(handlers)) ipcMain.removeHandler(channel);
   });
-  owner.once('render-process-gone', stop);
+  owner.once('render-process-gone', () => stop(!!sessionRuntime));
   return stop;
 }
 

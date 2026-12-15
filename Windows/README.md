@@ -2,7 +2,7 @@
 
 Omux for Windows is a preview for Windows 11 x64. Open a local project folder,
 then use PowerShell, Command Prompt, or an installed WSL distribution in tabs or resizable panes. Omux restores
-the project and layout with fresh shells the next time it opens.
+the project and layout. In installed Windows and Linux builds, choose **Quit and keep sessions** to fully exit the desktop and resume your running shells on the next launch.
 
 ## Download and install
 
@@ -20,6 +20,34 @@ Use **Settings → Apps → Installed apps → Omux Windows Preview → Uninstal
 remove it. Workspace metadata stays under `%APPDATA%\Omux`.
 
 [Get the Android app on GitHub](https://github.com/bibek200620/Omnix-App/releases/latest)
+
+## Windows and Linux layout
+
+Use the top-left sidebar icon to hide or show **Windows**. The plus creates a new terminal and the folder beside it adds a project. The phone, account and open-folder icons are on the right. Hover over an icon for its action or over a workspace for its full path.
+
+Use the pin to keep a workspace at the top across restarts. The arrows in the header revisit workspaces. Double-click the selected workspace to rename it. The terminal strip contains the shell picker, new terminal, web preview and split controls. The bottom bar shows updates, the active path, Git branch when available, received files and pane count.
+
+## Agent preview on Windows and Linux
+
+Open **Omnix** in the sidebar after signing in. Select a workspace or subspace, then Tasks, Decisions or Initiatives. Filter by title or use **Assigned to me** for tasks. Open the title in your browser or choose **Workspace…** on a task to select a folder. Use **Copy linked work URL** in the command palette to retrieve the link later.
+
+**GitHub** lists repository issues using an authenticated GitHub CLI. Select an issue state, filter by title and load more pages. **Changes** opens the unstaged diff. Use the command palette for staged changes. Use **Share with phone** for a ten-minute snapshot of the displayed list or diff. In a commit or PR draft, **Import phone draft** retrieves text for the same shared diff. Review it locally before copying.
+
+Strict Mode restores the window when phone input or a transfer needs approval. **Deny** is the default. Prompts expire after 90 seconds. Lock or suspend stops access.
+
+### Resume running terminals
+
+Choose **Quit and keep sessions** in an installed build. The desktop and phone access stop. A separate local Omux helper owns the terminals until their processes exit. Reopen Omux under the same OS account and profile to reconnect to the original shells and coding agents, including inactive workspaces. The helper holds up to 262,144 characters of recent output per pane in memory. Older output and full-screen application displays may need a redraw.
+
+Choose **End sessions and quit** to end the shells, or close an individual pane to stop its shell. End work before upgrading or restarting the operating system. Sessions do not survive a reboot or termination of the helper. Development runs without the bundled runtime use the earlier tray option.
+
+Run the process-level test on Windows or Linux with `node --test test/persistence.test.cjs` from this directory after installing dependencies. It uses a disposable workspace and an interactive Node job.
+
+
+
+Open **Commands** or press **Ctrl+Shift+P** for project actions from [omux.json](../README.md#agent-tools-in-local-preview-builds), Claude Code Teams in one terminal, Ghostty appearance settings and staged or unstaged Git review. Click a changed line to add feedback. Copy your prompt before closing the review because notes are temporary. A terminal bell marks its workspace in the sidebar. Select the workspace, click its terminal or type to mark it read. The toolbar bell keeps the last 100 alerts for the current window.
+
+In Web Preview, open a local page and click **Pick** to inspect an element. Review the captured snippet before copying it. Page text may contain private information.
 
 ## Start a workspace
 
@@ -39,9 +67,13 @@ Select a workspace and use **Rename**, **Move up** or **Move down** in the sideb
 
 ## Connect Android to Windows
 
-Use a preview with **Mobile access** and a matching Android companion. On the PC, choose a reachable private IPv4 address or **Built-in Tailscale**, then choose view only or full control. Authorize Tailscale if prompted. Scan the invitation in Omnix on Android within two minutes. Compare the code and approve only your phone. Full control allows commands and file writes across all open terminals. Pair one phone per session. Stopping access, locking Windows or quitting ends the pairing.
+**Trusted Session** is optional for a phone paired in **Strict Mode**. In Mobile Access, select that phone and choose 15 minutes, 1 hour or 8 hours. On Mac, turn off Current workspace only before pairing for control. On Android 11 or later, tap Unlock, verify with a strong biometric, then tap again to send. Returning from the background requires verification again. If unavailable, choose End trust now on the desktop to return to Strict Mode. Older clients still need desktop approval.
 
-With full control, share a local development server port for up to 15 minutes. Stop sharing before switching servers on the same port. Upload saves up to 64 MiB per file to the terminal's starting project folder or an existing subfolder. Changing directories inside the shell does not change the upload destination. Use **Received** to copy a path or show the file in Explorer. **Open** displays common images, supported videos or plain text in a side panel. Double-click the filename or focus it and press F2 to rename on a drive supporting hard links. **Delete** asks before moving the file to the Recycle Bin. Clearing history keeps the files. The phone keeps the original path. **Sent files** on Android can paste a saved path without pressing Enter. Temporary attachments expire after 15 minutes or when access ends. WSL path pasting assumes default drive mounts.
+Trust allows commands as your desktop user across all open terminals. The biometric check is local to the Android app. A compromised phone could send commands during the grant. File uploads and explicit permission decisions still require desktop review. Shell text can perform sensitive actions that Omux cannot identify. Expiry or End trust now returns to per-action review. Revoke or disconnect to remove access entirely. Locking the desktop or quitting ends trust. Running jobs continue.
+
+Use a preview with **Mobile access** and a matching Android companion. On the PC, choose a reachable private IPv4 address or **Built-in Tailscale**, then choose View Only or Strict Mode. Authorize Tailscale if prompted. Scan the invitation in Omnix on Android within two minutes. Compare the code and approve only your phone. Strict Mode allows reviewed commands and file writes across all open terminals. Pair one phone per session. Stopping access, locking Windows or quitting ends the pairing.
+
+With control enabled, share a local development server port for up to 15 minutes. Stop sharing before switching servers on the same port. Upload saves up to 64 MiB per file to the terminal's starting project folder or an existing subfolder. Changing directories inside the shell does not change the upload destination. Use **Received** to copy a path or show the file in Explorer. **Open** displays common images, supported videos or plain text in a side panel. Double-click the filename or focus it and press F2 to rename on a drive supporting hard links. **Delete** asks before moving the file to the Recycle Bin. Clearing history keeps the files. The phone keeps the original path. **Sent files** on Android can paste a saved path without pressing Enter. Temporary attachments expire after 15 minutes or when access ends. WSL path pasting assumes default drive mounts.
 
 Use **Account** to sign in through the browser. Omux stores the encrypted session under the current Windows user profile and waits for refresh on normal quit. Signing out removes the session. Phone pairing is separate from account sign-in.
 
