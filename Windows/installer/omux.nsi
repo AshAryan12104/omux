@@ -47,6 +47,17 @@ Section "Install Omux"
 SectionEnd
 
 Section "Uninstall"
+  ; Do not partially uninstall a running terminal host.
+  IfFileExists "$INSTDIR\resources\omux-node.exe" 0 hostFree
+  System::Call 'kernel32::CreateFileW(w "$INSTDIR\resources\omux-node.exe", i 0x40000000, i 0, p 0, i 3, i 0, p 0) p.r1'
+  StrCmp $1 -1 hostBusy
+  System::Call 'kernel32::CloseHandle(p r1)'
+  Goto hostFree
+hostBusy:
+  MessageBox MB_OK|MB_ICONEXCLAMATION "Reopen Omux and choose End sessions and quit before uninstalling." /SD IDOK
+  SetErrorLevel 1
+  Abort
+hostFree:
   SetShellVarContext current
   !include "${MANIFEST}"
   Delete "$SMPROGRAMS\Omux.lnk"

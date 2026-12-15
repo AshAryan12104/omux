@@ -78,6 +78,13 @@ try {
         throw 'Omux processes remain after the installed app exits.'
     }
 
+    # Allow the detached host to release its ConPTY library after the last client exits.
+    $hostPath = Join-Path $install 'resources/omux-node.exe'
+    $deadline = [DateTime]::UtcNow.AddSeconds(8)
+    while (Get-Process -Name 'omux-node' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $hostPath }) {
+        if ([DateTime]::UtcNow -ge $deadline) { throw 'Terminal helper still active after explicit shutdown.' }
+        Start-Sleep -Milliseconds 200
+    }
     $uninstall = Start-Process -FilePath $uninstaller -ArgumentList '/S' -PassThru -Wait
     if ($uninstall.ExitCode -ne 0 -or (Test-Path $shortcut) -or (Test-Path $registry) -or (Test-Path $executable)) {
         throw 'Uninstall did not remove the installed app and its per-user entries.'
@@ -101,5 +108,6 @@ try {
     throw
 } finally {
     if (Test-Path $uninstaller) { Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait }
-    Remove-Item -LiteralPath $directory -Recurse -Force
+    try { Remove-Item -LiteralPath $directory -Recurse -Force }
+    catch { Write-Warning "Installer cleanup failed in $directory. $_" }
 }

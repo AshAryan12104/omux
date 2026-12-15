@@ -1,6 +1,7 @@
 name: Windows preview package
 
 on:
+  workflow_dispatch:
   workflow_call:
     outputs:
       artifact-id:

@@ -29,9 +29,13 @@ function read(socket, callback) {
 function serve(secret) {
   let client, idle;
   const panes = new Map();
-  function checkIdle(){
+  function checkIdle(disconnected=false){
     clearTimeout(idle);
-    if (!client && !panes.size) idle=setTimeout(()=>server.close(),10000);
+    if (client || panes.size) return;
+    // On Windows an idle host keeps ConPTY loaded and prevents uninstall.
+    // Preserve the startup grace period before the first client attaches.
+    if (disconnected && process.platform === 'win32') server.close();
+    else idle=setTimeout(()=>server.close(),10000);
   }
   const terminals=terminalSessions({
     isDestroyed:()=>false,
@@ -100,7 +104,7 @@ function serve(secret) {
       if(client===socket){
         client=null;
         for(const pane of panes.values())pane.client=null;
-        checkIdle();
+        checkIdle(true);
       }
     });
     read(socket,msg=>{
