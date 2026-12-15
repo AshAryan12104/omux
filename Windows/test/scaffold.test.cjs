@@ -27,13 +27,13 @@ function fixture(t) {
   const project = path.join(temporary, 'project with spaces é');
   const windows = path.join(project, 'Windows');
   fs.mkdirSync(windows, { recursive: true });
-  for (const folder of ['src', 'scripts']) fs.cpSync(path.join(root, folder), path.join(windows, folder), { recursive: true });
-  const artwork = path.join(project, 'docs/branding/omux-icon.png');
-  fs.mkdirSync(path.dirname(artwork), { recursive: true });
-  fs.copyFileSync(path.resolve(root, '../docs/branding/omux-icon.png'), artwork);
+  fs.mkdirSync(path.join(windows, 'scripts'));
+  for (const name of ['build.cjs', 'bundle.cjs']) {
+    fs.copyFileSync(path.join(root, 'scripts', name), path.join(windows, 'scripts', name));
+  }
   const copied = bundleFiles(windows);
+  const artwork = copied['omux-icon.png'];
   for (const [name, source] of Object.entries(bundleFiles(root))) {
-    if (name !== 'DesignPicker.txt' && !source.includes(`${path.sep}node_modules${path.sep}`)) continue;
     fs.mkdirSync(path.dirname(copied[name]), { recursive: true });
     fs.copyFileSync(source, copied[name]);
   }
