@@ -3,7 +3,7 @@ Name "Omux Windows Preview"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\Omux"
 RequestExecutionLevel user
-SetCompressor /SOLID lzma
+SetCompressor /SOLID zlib
 ShowInstDetails show
 ShowUninstDetails show
 Page instfiles

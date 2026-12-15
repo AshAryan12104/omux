@@ -85,6 +85,15 @@ function serve(secret) {
         case 'write': if(panes.get(id)?.client===socket)terminals.write(id,msg.data);return;
         case 'resize': if(panes.get(id)?.client===socket)terminals.resize(id,msg.cols,msg.rows);return;
         case 'close': panes.delete(id);terminals.close(id);return;
+        case 'shutdown': {
+          // A full quit is distinct from resetting the panes for another folder.
+          // ConPTY can retain native handles even after its last terminal exits.
+          server.close();
+          panes.clear();
+          await terminals.closeAll();
+          socket.end(JSON.stringify({seq,value:true})+'\n',()=>process.exit(0));
+          return;
+        }
         case 'end': panes.clear();await terminals.closeAll();return done(true);
         case 'detach': done(true);socket.end();return;
         default: socket.destroy();

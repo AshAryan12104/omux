@@ -42,7 +42,7 @@ async function client(mode,dir,id){
       if(!windows)assert.equal(fs.readFileSync(path.join(dir,'shell.pid'),'utf8'),fs.readFileSync(path.join(dir,'after.pid'),'utf8'));
       await host.closeAll();
       assert.deepEqual(await host.list(),[]);
-      await host.detach();
+      await host.shutdown();
     }
   }catch(e){await host.closeAll().catch(()=>{});throw e;}
 }

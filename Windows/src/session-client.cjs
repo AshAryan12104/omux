@@ -124,6 +124,10 @@ function persistentSessions(owner,{userData,node,safeStorage}){
     write(id,data){send(connection,{op:'write',id,data});},
     resize(id,cols,rows){send(connection,{op:'resize',id,cols,rows});},
     close(id){live.delete(id);send(connection,{op:'close',id});},
+    async shutdown(){
+      if(ready)await call('shutdown');
+      live.clear();
+    },
     async closeAll(){if(ready)await call('end');live.clear();},
     async detach(){if(ready){live.clear();await call('detach');}}
   };

@@ -20,7 +20,8 @@ function attachWorkspace({ ipcMain, dialog, window, userData, preview, phoneHost
     if (stopping) return;
     stopping = true;
     phone?.stop();
-    return (detach === true && sessionRuntime) ? terminals.detach() : terminals.closeAll();
+    if (!sessionRuntime) return terminals.closeAll();
+    return detach === true ? terminals.detach() : terminals.shutdown();
   }
 
   const permitted = new Set(workspace.tabs.map(tab => tab.folder).filter(Boolean));
