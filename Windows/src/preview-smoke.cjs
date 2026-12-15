@@ -41,8 +41,14 @@ async function exerciseLayout(restoring, recovering) {
     });
   }
 
-  await waitFor('Start both shell profiles', () => panes().length === (restoring ? 2 : 1) &&
-    panes().every(pane => pane.dataset.state === 'running'));
+  await waitFor('Start the saved terminal panes', () => {
+    const visible = panes();
+    const failed = visible.find(pane => pane.dataset.state === 'error');
+    if (failed) {
+      throw new Error(`Shell startup failed for ${failed.dataset.profile}. ${failed.querySelector('.pane-status').textContent}`);
+    }
+    return visible.length === (restoring ? 2 : 1) && visible.every(pane => pane.dataset.state === 'running');
+  });
   const notice = find('#workspace-recovery');
   if (recovering ? notice.hidden || notice.textContent !== 'Recovered the previous workspace layout.' : !notice.hidden) {
     throw new Error('The workspace recovery notice did not match the saved layout state.');
