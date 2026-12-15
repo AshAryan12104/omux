@@ -223,11 +223,11 @@ import Testing
         hub.unregister(terminalID)
         #expect(hub.acceptedReply(requestID, to: terminalID, attention: attentionID))
 
-        // Reopen the persistent terminal with the same prompt state
+        // Reopen/reattach the persistent terminal with the same prompt state.
         hub.register(blockedInfo, screen: { [] }, attach: { _ in true }, write: { _ in writeCount += 1 })
         #expect(hub.acceptedReply(requestID, to: terminalID, attention: attentionID))
 
-        // Retrying the already accepted reply must be a no-op
+        // Retrying the already-accepted reply must be a no-op.
         try hub.reply(Data("y\r".utf8), to: terminalID, attention: attentionID, request: requestID)
         #expect(writeCount == 1)
 
@@ -235,6 +235,8 @@ import Testing
         let snapshot = try #require(hub.snapshot(for: terminalID))
         #expect(listed.activity == .working)
         #expect(listed.attentionID == nil)
+        #expect(listed.supportsAttachments == true)
+        #expect((listed.uploadLimitBytes ?? 0) > 0)
         #expect(snapshot.session == listed)
     }
 }
