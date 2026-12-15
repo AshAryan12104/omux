@@ -224,7 +224,7 @@ import Testing
         #expect(hub.acceptedReply(requestID, to: terminalID, attention: attentionID))
 
         // Reopen the persistent terminal with the same prompt state
-        hub.register(blockedInfo, screen: { [] }, write: { _ in writeCount += 1 })
+        hub.register(blockedInfo, screen: { [] }, attach: { _ in true }, write: { _ in writeCount += 1 })
         #expect(hub.acceptedReply(requestID, to: terminalID, attention: attentionID))
 
         // Retrying the already accepted reply must be a no-op
