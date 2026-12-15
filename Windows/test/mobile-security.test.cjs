@@ -5,6 +5,8 @@ const {account} = require('../src/account.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const { EventEmitter } = require('node:events');
+const { phoneHost } = require('../src/phone-host.cjs');
 
 test('mobile review rejects ambiguous bytes, hidden directives and overwrite requests',()=>{
   const input = s => reviewText({operation:'input',bytes:Buffer.from(s).toString('base64')},{id:'abc'});
@@ -61,4 +63,39 @@ test('trusted input expires on either clock and never implicitly approves a sens
     trust.end();
     assert.equal(trust.active(),null);
   }
+});
+
+test('Received preserves both files and their history when a rename collides', async t => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'omux-received-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  t.mock.method(os, 'networkInterfaces', () => ({}));
+
+  const source = path.join(dir, 'source.txt');
+  const occupied = path.join(dir, 'occupied.txt');
+  const renamed = path.join(dir, 'renamed.txt');
+  const history = path.join(dir, 'received.json');
+  const sourceContents = 'Source contents';
+  const occupiedContents = 'Occupied contents';
+  fs.writeFileSync(source, sourceContents);
+  fs.writeFileSync(occupied, occupiedContents);
+  const receipts = [source, occupied].map(file => ({ file, time: Date.now() }));
+  fs.writeFileSync(history, JSON.stringify(receipts));
+
+  const host = phoneHost({ userData: dir }, { app: {}, powerMonitor: new EventEmitter() });
+  t.after(() => host.stop());
+  const receivedPaths = async () => (await host.action('state', true)).files.map(item => item.file);
+  const persistedPaths = () => JSON.parse(fs.readFileSync(history, 'utf8')).map(item => item.file);
+
+  await assert.rejects(host.action('rename', { file: source, name: 'occupied.txt' }), { code: 'EEXIST' });
+  assert.equal(fs.readFileSync(source, 'utf8'), sourceContents);
+  assert.equal(fs.readFileSync(occupied, 'utf8'), occupiedContents);
+  assert.deepEqual(await receivedPaths(), [source, occupied]);
+  assert.deepEqual(persistedPaths(), [source, occupied]);
+
+  await host.action('rename', { file: source, name: 'renamed.txt' });
+  assert.equal(fs.existsSync(source), false);
+  assert.equal(fs.readFileSync(renamed, 'utf8'), sourceContents);
+  assert.equal(fs.readFileSync(occupied, 'utf8'), occupiedContents);
+  assert.deepEqual(await receivedPaths(), [renamed, occupied]);
+  assert.deepEqual(persistedPaths(), [renamed, occupied]);
 });
