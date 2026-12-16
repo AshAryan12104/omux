@@ -239,6 +239,57 @@ import Testing
         #expect((listed.uploadLimitBytes ?? 0) > 0)
         #expect(snapshot.session == listed)
     }
+
+    @Test func newlineSendKeepsRequiresMacReviewUntilPermissionPromptResolves() async throws {
+        let fixture = try MacTerminalConnectionFixture()
+        let client = RemoteTerminalClient()
+        defer {
+            client.disconnect()
+            fixture.close()
+        }
+
+        let invitation = try await fixture.start()
+        _ = try await pair(client, to: invitation, on: fixture.host)
+
+        fixture.shell.reportAgentEvent(AgentHookEvent(
+            provider: .claude,
+            kind: .permission,
+            sessionID: "perm-session",
+            directory: nil
+        ))
+
+        let pendingBefore = try await waitFor("Wait for permission prompt state") {
+            let listed = try await fixture.listShell(using: client, step: "Check permission prompt")
+            return listed.requiresMacReview == true ? listed : nil
+        }
+        #expect(fixture.shell.activity == .blocked)
+        #expect(pendingBefore.activity == .blocked)
+        #expect(pendingBefore.attentionID != nil)
+        #expect(pendingBefore.requiresMacReview == true)
+
+        // Forwarding a newline through send(_:) must not clear a pending Mac review prompt
+        fixture.shell.send(Data("y\n".utf8))
+        let stillPending = try await fixture.listShell(using: client, step: "Check permission prompt after newline send")
+        #expect(fixture.shell.activity == .blocked)
+        #expect(stillPending.activity == .blocked)
+        #expect(stillPending.attentionID == pendingBefore.attentionID)
+        #expect(stillPending.requiresMacReview == true)
+
+        // Resolving the prompt clears requiresMacReview and returns to working
+        fixture.shell.reportAgentEvent(AgentHookEvent(
+            provider: .claude,
+            kind: .prompt,
+            sessionID: "perm-session",
+            directory: nil
+        ))
+        let resolved = try await waitFor("Wait for resolved permission prompt") {
+            let listed = try await fixture.listShell(using: client, step: "Check resolved permission prompt")
+            return listed.activity == .working ? listed : nil
+        }
+        #expect(fixture.shell.activity == .working)
+        #expect(resolved.attentionID == nil)
+        #expect(resolved.requiresMacReview == nil)
+    }
 }
 
 @MainActor

@@ -466,7 +466,7 @@ final class TerminalSession: Identifiable, @preconcurrency LocalProcessTerminalV
     func send(_ bytes: Data) {
         guard isRunning, !closed else { return }
         view.send(data: Array(bytes)[...])
-        if activity == .blocked, codexAction == nil,
+        if activity == .blocked, codexAction == nil, !agentPermissionPending,
            bytes.contains(0x0D) || bytes.contains(0x0A) {
             reportActivity(.working)
         }
